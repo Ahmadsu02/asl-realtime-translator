@@ -23,6 +23,7 @@ hands = mp_hands.Hands(
 
 
 def extract_landmarks(hand_landmarks):
+    """استخراج landmarks من يد واحدة"""
     landmarks = []
     for landmark in hand_landmarks.landmark:
         landmarks.extend([landmark.x, landmark.y, landmark.z])
@@ -30,6 +31,7 @@ def extract_landmarks(hand_landmarks):
 
 
 def normalize_landmarks(landmarks):
+    """تطبيع landmarks نسبة للمعصم"""
     landmarks = landmarks.reshape(-1, 3)
     wrist = landmarks[0]
     landmarks = landmarks - wrist
@@ -41,6 +43,7 @@ def normalize_landmarks(landmarks):
 
 
 def extract_two_hands_features(results):
+    """استخراج features من يدين مع دعم يد واحدة"""
     if not results.multi_hand_landmarks:
         return None
 
@@ -86,13 +89,67 @@ def extract_two_hands_features(results):
     return features
 
 
-def process_video(video_path):
+def compute_velocity(landmarks_sequence):
+    """
+    حساب السرعة (velocity) - الفرق بين frames متتالية
+
+    Args:
+        landmarks_sequence: array بحجم (num_frames, 126)
+
+    Returns:
+        velocity: array بحجم (num_frames, 126)
+    """
+    velocity = np.zeros_like(landmarks_sequence)
+
+    # الـ frame الأول velocity = 0
+    velocity[0] = np.zeros(landmarks_sequence.shape[1])
+
+    # باقي الـ frames
+    for i in range(1, len(landmarks_sequence)):
+        velocity[i] = landmarks_sequence[i] - landmarks_sequence[i - 1]
+
+    return velocity
+
+
+def compute_acceleration(velocity_sequence):
+    """
+    حساب التسارع (acceleration) - الفرق في السرعة
+
+    Args:
+        velocity_sequence: array بحجم (num_frames, 126)
+
+    Returns:
+        acceleration: array بحجم (num_frames, 126)
+    """
+    acceleration = np.zeros_like(velocity_sequence)
+
+    # الـ frame الأول acceleration = 0
+    acceleration[0] = np.zeros(velocity_sequence.shape[1])
+
+    # باقي الـ frames
+    for i in range(1, len(velocity_sequence)):
+        acceleration[i] = velocity_sequence[i] - velocity_sequence[i - 1]
+
+    return acceleration
+
+
+def process_video(video_path, include_motion=True):
+    """
+    معالجة فيديو واحد واستخراج features
+
+    Args:
+        video_path: مسار الفيديو
+        include_motion: إضافة velocity & acceleration
+
+    Returns:
+        sequence: array بحجم (30, features_dim)
+    """
     cap = cv2.VideoCapture(video_path)
 
     if not cap.isOpened():
         return None
 
-    all_features = []
+    all_landmarks = []
 
     while True:
         ret, frame = cap.read()
@@ -105,32 +162,55 @@ def process_video(video_path):
         features = extract_two_hands_features(results)
 
         if features is not None:
-            all_features.append(features)
+            all_landmarks.append(features)
 
     cap.release()
 
-    if len(all_features) < SEQUENCE_LENGTH:
+    # التحقق من عدد الـ frames
+    if len(all_landmarks) < SEQUENCE_LENGTH:
         return None
 
-    if len(all_features) > SEQUENCE_LENGTH:
-        indices = np.linspace(0, len(all_features) - 1, SEQUENCE_LENGTH, dtype=int)
-        all_features = [all_features[i] for i in indices]
+    # Resampling لـ 30 frame
+    if len(all_landmarks) > SEQUENCE_LENGTH:
+        indices = np.linspace(0, len(all_landmarks) - 1, SEQUENCE_LENGTH, dtype=int)
+        all_landmarks = [all_landmarks[i] for i in indices]
 
-    sequence = np.array(all_features)
+    landmarks_sequence = np.array(all_landmarks)  # (30, 126)
+
+    if include_motion:
+        # حساب velocity و acceleration
+        velocity = compute_velocity(landmarks_sequence)
+        acceleration = compute_acceleration(landmarks_sequence)
+
+        # دمج كل الـ features
+        # landmarks (126) + velocity (126) + acceleration (126) = 378 features
+        sequence = np.concatenate([landmarks_sequence, velocity, acceleration], axis=1)
+    else:
+        sequence = landmarks_sequence
 
     return sequence
 
 
-def process_all_videos():
+def process_all_videos(include_motion=True):
+    """
+    معالجة كل الفيديوهات
+
+    Args:
+        include_motion: إضافة velocity & acceleration features
+    """
     os.makedirs(PROCESSED_DIR, exist_ok=True)
 
     sequences = []
     labels = []
 
     print('\n' + '=' * 60)
-    print('Processing Videos (Two Hands Support)')
+    if include_motion:
+        print('Processing Videos (Two Hands + Motion Features)')
+    else:
+        print('Processing Videos (Two Hands Only)')
     print('=' * 60 + '\n')
 
+    # البحث عن الإيماءات المتوفرة
     available_gestures = []
     for gesture in GESTURES:
         gesture_path = os.path.join(RAW_DIR, gesture)
@@ -156,7 +236,7 @@ def process_all_videos():
         for video_file in tqdm(video_files, desc=gesture):
             video_path = os.path.join(gesture_path, video_file)
 
-            sequence = process_video(video_path)
+            sequence = process_video(video_path, include_motion=include_motion)
 
             if sequence is not None:
                 sequences.append(sequence)
@@ -171,18 +251,31 @@ def process_all_videos():
     print('=' * 60)
     print(f'Total sequences: {len(sequences)}')
     print(f'Sequence shape: {sequences.shape}')
+    print(f'Features per frame: {sequences.shape[2]}')
+    if include_motion:
+        print(f'  - Landmarks: 126')
+        print(f'  - Velocity: 126')
+        print(f'  - Acceleration: 126')
+        print(f'  - Total: 378')
     print(f'Labels shape: {labels.shape}')
     print('=' * 60 + '\n')
 
+    # حفظ البيانات
     data = {
         'sequences': sequences,
         'labels': labels,
         'gesture_names': available_gestures,
         'sequence_length': SEQUENCE_LENGTH,
-        'two_hands': True
+        'two_hands': True,
+        'include_motion': include_motion,
+        'feature_dim': sequences.shape[2]
     }
 
-    output_file = os.path.join(PROCESSED_DIR, 'dataset_two_hands.pkl')
+    if include_motion:
+        output_file = os.path.join(PROCESSED_DIR, 'dataset_motion_features.pkl')
+    else:
+        output_file = os.path.join(PROCESSED_DIR, 'dataset_two_hands.pkl')
+
     with open(output_file, 'wb') as f:
         pickle.dump(data, f)
 
@@ -197,5 +290,5 @@ def process_all_videos():
 
 
 if __name__ == '__main__':
-    sequences, labels = process_all_videos()
+    sequences, labels = process_all_videos(include_motion=True)
     hands.close()
