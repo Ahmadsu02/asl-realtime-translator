@@ -1,0 +1,23 @@
+# Core ML Libraries
+tensorflow>=2.13.0
+numpy>=1.24.0
+scikit-learn>=1.3.0
+
+# Computer Vision
+opencv-python>=4.8.0
+mediapipe>=0.10.0
+
+# GUI - Modern UI
+customtkinter>=5.2.0
+Pillow>=10.0.0
+
+# Text-to-Speech (Offline)
+pyttsx3>=2.90
+
+# Plotting
+matplotlib>=3.7.0
+
+# Utilities
+tqdm>=4.65.0
+
+# Note: Python 3.8+ required
