@@ -41,9 +41,9 @@ def lazy_import():
 
 
 # Configuration
-MODEL_DIR = 'trained_models_ensemble/model_bigru'  # Using BiGRU (best model)
+MODEL_DIR = 'trained_models_ensemble/model_gru'  # Using BiGRU (best model)
 SEQUENCE_LENGTH = 30
-CONFIDENCE_THRESHOLD = 0.7
+CONFIDENCE_THRESHOLD = 0.5
 
 mp_hands = None
 mp_drawing = None
@@ -295,7 +295,7 @@ def predict_gesture(landmarks_buffer, model, gesture_names, use_motion=True):
     if confidence < CONFIDENCE_THRESHOLD:
         return "Uncertain", confidence
 
-    if confidence_gap < 0.15:
+    if confidence_gap < 0.10:
         return "Uncertain", confidence
 
     return gesture_names[max_idx], confidence
