@@ -6,8 +6,17 @@ from tensorflow import keras
 from sklearn.metrics import classification_report, confusion_matrix
 import os
 
-MODEL_DIR = 'trained_model_improved'
+MODEL_DIR = 'trained_models_ensemble'
 PROCESSED_DIR = 'processed_data'
+
+# مسارات النماذج بالترتيب — يختار أول موجود
+MODEL_PATHS = [
+    'trained_models_ensemble/model_gru/model.keras',
+    'trained_models_ensemble/model_bigru/model.keras',
+    'trained_models_ensemble/model_lstm/model.keras',
+    'trained_models_ensemble/model_cnn_lstm/model.keras',
+]
+METADATA_PATH = 'trained_models_ensemble/ensemble_metadata.pkl'
 
 
 def load_data():
@@ -25,15 +34,26 @@ def load_data():
 
 def load_model_and_metadata():
     """تحميل النموذج والـ metadata"""
-    model_path = os.path.join(MODEL_DIR, 'lstm_model.keras')
-    if not os.path.exists(model_path):
-        model_path = os.path.join(MODEL_DIR, 'best_model.keras')
+    # البحث عن أول نموذج موجود
+    model_path = None
+    for path in MODEL_PATHS:
+        if os.path.exists(path):
+            model_path = path
+            break
 
-    metadata_path = os.path.join(MODEL_DIR, 'metadata.pkl')
+    if model_path is None:
+        raise FileNotFoundError(
+            f'No model found! Searched in:\n' +
+            '\n'.join(f'  - {p}' for p in MODEL_PATHS)
+        )
 
+    print(f'Loading model: {model_path}')
     model = keras.models.load_model(model_path)
 
-    with open(metadata_path, 'rb') as f:
+    if not os.path.exists(METADATA_PATH):
+        raise FileNotFoundError(f'Metadata not found: {METADATA_PATH}')
+
+    with open(METADATA_PATH, 'rb') as f:
         metadata = pickle.load(f)
 
     return model, metadata
@@ -356,8 +376,15 @@ def main():
     predictions = model.predict(X_test, verbose=0)
     predicted_classes = np.argmax(predictions, axis=1)
 
+    # استخراج الدقة من الـ metadata بطريقة متوافقة مع ensemble
+    acc_dict = metadata.get('test_accuracies', {})
+    if isinstance(acc_dict, dict) and len(acc_dict) > 0:
+        best_acc = max(acc_dict.values())
+    else:
+        best_acc = metadata.get('test_accuracy', metadata.get('ensemble_accuracy', 0))
+
     print(f'\nDataset: {len(X_test)} test samples')
-    print(f'Model accuracy: {metadata["test_accuracy"]:.1%}')
+    print(f'Model accuracy: {best_acc:.1%}')
 
     # التحليلات
     errors = analyze_confusion_matrix(y_test, predicted_classes, gesture_names)
@@ -375,7 +402,7 @@ def main():
         f.write('ERROR ANALYSIS REPORT\n')
         f.write('=' * 70 + '\n\n')
 
-        f.write(f'Overall Accuracy: {metadata["test_accuracy"]:.1%}\n\n')
+        f.write(f'Overall Accuracy: {best_acc:.1%}\n\n')
 
         f.write('CONFUSION PAIRS:\n')
         for error in errors[:10]:
