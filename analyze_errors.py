@@ -12,7 +12,6 @@ PROCESSED_DIR = 'processed_data'
 # مسارات النماذج بالترتيب — يختار أول موجود
 MODEL_PATHS = [
     'trained_models_ensemble/model_gru/model.keras',
-    'trained_models_ensemble/model_bigru/model.keras',
     'trained_models_ensemble/model_lstm/model.keras',
     'trained_models_ensemble/model_cnn_lstm/model.keras',
 ]
@@ -22,9 +21,6 @@ METADATA_PATH = 'trained_models_ensemble/ensemble_metadata.pkl'
 def load_data():
     """تحميل البيانات"""
     data_path = os.path.join(PROCESSED_DIR, 'dataset_motion_features.pkl')
-
-    if not os.path.exists(data_path):
-        data_path = os.path.join(PROCESSED_DIR, 'dataset_two_hands.pkl')
 
     with open(data_path, 'rb') as f:
         data = pickle.load(f)
@@ -376,12 +372,8 @@ def main():
     predictions = model.predict(X_test, verbose=0)
     predicted_classes = np.argmax(predictions, axis=1)
 
-    # استخراج الدقة من الـ metadata بطريقة متوافقة مع ensemble
-    acc_dict = metadata.get('test_accuracies', {})
-    if isinstance(acc_dict, dict) and len(acc_dict) > 0:
-        best_acc = max(acc_dict.values())
-    else:
-        best_acc = metadata.get('test_accuracy', metadata.get('ensemble_accuracy', 0))
+    best_acc = metadata.get('ensemble_accuracy', 0)
+
 
     print(f'\nDataset: {len(X_test)} test samples')
     print(f'Model accuracy: {best_acc:.1%}')

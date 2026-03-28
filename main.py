@@ -37,24 +37,28 @@ CONFIDENCE_GAP       = 0.10
 
 MODEL_SEARCH_PATHS = [
     ('trained_models_ensemble/model_gru/model.keras',      'trained_models_ensemble/ensemble_metadata.pkl'),
-    ('trained_models_ensemble/model_bigru/model.keras',    'trained_models_ensemble/ensemble_metadata.pkl'),
     ('trained_models_ensemble/model_lstm/model.keras',     'trained_models_ensemble/ensemble_metadata.pkl'),
-    ('trained_model_improved/lstm_model.keras',            'trained_model_improved/metadata.pkl'),
-    ('trained_model_improved/best_model.keras',            'trained_model_improved/metadata.pkl'),
     ('trained_models_ensemble/model_cnn_lstm/model.keras', 'trained_models_ensemble/ensemble_metadata.pkl'),
 ]
 
 GESTURE_EMOJI = {
     'hello': '👋', 'thanks': '🙏', 'yes': '✅', 'no': '❌',
     'help': '🆘', 'please': '🤲', 'sorry': '😔', 'stop': '✋',
-    'iloveyou': '🤟', 'good': '👍', 'none': '⬜',
+    'loveyou': '🤟', 'good': '👍', 'I': '👆', 'father': '👨',
+    'mother': '👩', 'want': '🫳', 'what': '🤷', 'cat': '🐱',
+    'more': '➕', 'goto': '🚶', 'sign': '🤙', 'done': '🎉',
+    'none': '⬜',
 }
 
 GESTURE_COLOR = {
     'hello': '#00E5A0', 'thanks': '#4FC3F7', 'yes': '#00E5A0',
     'no': '#FF5252', 'help': '#FFB300', 'please': '#CE93D8',
-    'sorry': '#FFB300', 'stop': '#FF5252', 'iloveyou': '#F48FB1',
-    'good': '#00E5A0', 'none': '#555555',
+    'sorry': '#FFB300', 'stop': '#FF5252', 'loveyou': '#F48FB1',
+    'good': '#00E5A0', 'I': '#4FC3F7', 'father': '#64B5F6',
+    'mother': '#F48FB1', 'want': '#CE93D8', 'what': '#FFB300',
+    'cat': '#80CBC4', 'more': '#00E5A0', 'goto': '#4FC3F7',
+    'sign': '#CE93D8', 'done': '#00E5A0',
+    'none': '#555555',
 }
 
 # ── Palette ──────────────────────────────────────────────────────
@@ -345,14 +349,11 @@ class ASLMainWindow(QMainWindow):
             self.gesture_names   = self.metadata.get('gesture_names', [])
             shape                = self.metadata.get('input_shape', [0, 378])
             self.use_motion      = shape[1] > 126 if len(shape) > 1 else True
-            acc_dict             = self.metadata.get('test_accuracies', {})
-            self.model_accuracy  = (
-                acc_dict.get('BiGRU', acc_dict.get('test_accuracy', 0))
-                if isinstance(acc_dict, dict)
-                else self.metadata.get('test_accuracy', 0)
-            )
+            self.model_accuracy = self.metadata.get('ensemble_accuracy', 0)
         else:
-            self.gesture_names  = ['hello','thanks','yes','no','help','please','sorry','stop','iloveyou','good']
+            self.gesture_names  = ['hello', 'thanks', 'yes', 'no', 'help', 'please', 'sorry',
+            'stop', 'loveyou', 'good', 'I', 'father', 'mother',
+            'want', 'what', 'cat','more', 'goto','sign','done']
             self.use_motion     = True
             self.model_accuracy = 0.0
 

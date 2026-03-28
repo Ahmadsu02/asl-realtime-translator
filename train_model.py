@@ -34,11 +34,13 @@ def time_warp(sequence, speed_range=(0.8, 1.2)):
         new_length = 10
 
     indices = np.linspace(0, old_length - 1, new_length)
+    indices = np.floor(indices)
     indices = np.clip(indices, 0, old_length - 1).astype(int)
     warped = sequence[indices]
 
     if len(warped) != old_length:
         final_indices = np.linspace(0, len(warped) - 1, old_length)
+        final_indices = np.floor(final_indices)
         final_indices = np.clip(final_indices, 0, len(warped) - 1).astype(int)
         warped = warped[final_indices]
 
@@ -468,11 +470,9 @@ def main():
     )
 
     # Train/Validation split
-    n_val = int(len(X_train) * VALIDATION_SPLIT)
-    X_train_split = X_train[:len(X_train) - n_val]
-    y_train_split = y_train[:len(y_train) - n_val]
-    X_val_split = X_train[len(X_train) - n_val:]
-    y_val_split = y_train[len(y_train) - n_val:]
+    X_train_split, X_val_split, y_train_split, y_val_split = train_test_split(
+        X_train, y_train, test_size=0.2, random_state=42, stratify=y_train
+    )
 
     print(f'\n  Train: {len(X_train_split)} samples')
     print(f'  Validation: {len(X_val_split)} samples')

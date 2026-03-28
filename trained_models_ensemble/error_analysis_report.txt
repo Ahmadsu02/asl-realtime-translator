@@ -2,37 +2,27 @@
 ERROR ANALYSIS REPORT
 ======================================================================
 
-Overall Accuracy: 92.3%
+Overall Accuracy: 96.0%
 
 CONFUSION PAIRS:
-  hello → no: 22.2%
-  help → thanks: 22.2%
-  please → thanks: 12.5%
-  good → please: 11.1%
-  good → stop: 11.1%
-  yes → no: 10.0%
-  stop → thanks: 10.0%
-  stop → help: 10.0%
-  stop → good: 10.0%
+  stop → good: 13.3%
+  sorry → help: 10.0%
+  thanks → help: 7.1%
+  thanks → sorry: 7.1%
+  stop → please: 6.7%
+  good → help: 6.2%
+  good → stop: 6.2%
 
 
 WEAK GESTURES:
-  stop: F1=0.778
-  help: F1=0.824
-  good: F1=0.824
-  thanks: F1=0.833
 
 
 RECOMMENDATIONS:
-   • hello ↔ no: Collect more diverse data
-   • help ↔ thanks: Collect more diverse data
-   • please ↔ thanks: Collect more diverse data
-   • good ↔ please: Collect more diverse data
-   • good ↔ stop: Collect more diverse data
-   • stop: Record 10+ more samples
-   • help: Record 11+ more samples
-   • good: Record 11+ more samples
-   • thanks: Record 10+ more samples
+   • stop ↔ good: Collect more diverse data
+   • sorry ↔ help: Collect more diverse data
+   • thanks ↔ help: Collect more diverse data
+   • thanks ↔ sorry: Collect more diverse data
+   • stop ↔ please: Collect more diverse data
    • Increase training data to 30+ samples per gesture
    • Add more lighting conditions (bright, dim, backlit)
    • Vary background complexity
