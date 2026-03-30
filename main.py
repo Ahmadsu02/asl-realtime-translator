@@ -32,7 +32,7 @@ import pyttsx3
 
 # ── Config ──────────────────────────────────────────────────────
 SEQUENCE_LENGTH      = 30
-CONFIDENCE_THRESHOLD = 0.55
+CONFIDENCE_THRESHOLD = 0.65
 CONFIDENCE_GAP       = 0.10
 
 MODEL_SEARCH_PATHS = [
@@ -149,9 +149,19 @@ def compute_motion_features(buf):
     return np.concatenate([arr, vel, acc], axis=1)
 
 def predict_gesture(buf, model, gesture_names, use_motion=True):
-    if len(buf) < SEQUENCE_LENGTH:
+    if len(buf) < 15:  # ← انتظر 15 فريم بس بدل 30
         return "Detecting...", 0.0
-    seq    = compute_motion_features(buf) if use_motion else np.array(list(buf))
+
+    # لو buffer أقل من 30 — كمّل بتكرار آخر فريم
+    if len(buf) < SEQUENCE_LENGTH:
+        arr = list(buf)
+        while len(arr) < SEQUENCE_LENGTH:
+            arr.append(arr[-1])
+        buf_complete = deque(arr)
+    else:
+        buf_complete = buf
+
+    seq    = compute_motion_features(buf_complete) if use_motion else np.array(list(buf_complete))
     seq    = seq.reshape(1, SEQUENCE_LENGTH, -1)
     preds  = model.predict(seq, verbose=0)[0]
     max_idx    = np.argmax(preds)
@@ -164,7 +174,6 @@ def predict_gesture(buf, model, gesture_names, use_motion=True):
     if gesture == 'none':
         return "Uncertain", confidence
     return gesture, confidence
-
 
 # ── Animated Ring Widget ─────────────────────────────────────────
 class ConfidenceRing(QWidget):
