@@ -33,14 +33,12 @@ def time_warp(sequence, speed_range=(0.8, 1.2)):
     if new_length < 10:
         new_length = 10
 
-    indices = np.linspace(0, old_length - 1, new_length)
-    indices = np.floor(indices)
+    indices = np.linspace(0, old_length - 1, new_length).astype(int)
     indices = np.clip(indices, 0, old_length - 1).astype(int)
     warped = sequence[indices]
 
     if len(warped) != old_length:
-        final_indices = np.linspace(0, len(warped) - 1, old_length)
-        final_indices = np.floor(final_indices)
+        final_indices = np.linspace(0, len(warped) - 1, old_length).astype(int)
         final_indices = np.clip(final_indices, 0, len(warped) - 1).astype(int)
         warped = warped[final_indices]
 
