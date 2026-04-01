@@ -1,6 +1,7 @@
 """
 ASL Real-time Detector — PyQt6 Modern UI
-Dark luxury aesthetic with smooth animations
+صفحة Intro → صفحة رئيسية (قسم التعلم + قسم الاستخدام المباشر)
+وضع الكلمات + وضع الأحرف — Sentence Builder مشترك
 """
 import sys
 import cv2
@@ -12,18 +13,17 @@ import threading
 import queue
 from datetime import datetime
 import time
+import math
+from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QFrame, QTextEdit, QSizePolicy,
-    QGraphicsDropShadowEffect, QProgressBar
+    QProgressBar, QScrollArea, QStackedWidget, QLineEdit
 )
-from PyQt6.QtCore import (
-    Qt, QTimer, QThread, pyqtSignal, QPropertyAnimation,
-    QEasingCurve, QRect, pyqtProperty, QObject
-)
+from PyQt6.QtCore import Qt, QTimer, QRect
 from PyQt6.QtGui import (
-    QImage, QPixmap, QFont, QFontDatabase, QPainter,
+    QImage, QPixmap, QFont, QPainter,
     QColor, QLinearGradient, QPen, QBrush, QPainterPath,
     QRadialGradient
 )
@@ -34,6 +34,13 @@ import pyttsx3
 SEQUENCE_LENGTH      = 30
 CONFIDENCE_THRESHOLD = 0.65
 CONFIDENCE_GAP       = 0.10
+GIF_DIR              = 'gesture_gifs'
+LETTERS_MODEL_PATH   = 'trained_models_letters/letters_model.keras'
+LETTERS_META_PATH    = 'trained_models_letters/letters_metadata.pkl'
+LETTER_CONFIDENCE    = 0.70   # threshold للأحرف
+LETTER_HOLD_TIME     = 1.5   # ثواني للتأكيد على الحرف
+LETTER_COOLDOWN      = 5.0   # ثواني بين حرف والحرف اللي بعده
+LETTER_WORD_GAP      = 7.0   # ثواني صمت = ابدأ كلمة جديدة
 
 MODEL_SEARCH_PATHS = [
     ('trained_models_ensemble/model_gru/model.keras',      'trained_models_ensemble/ensemble_metadata.pkl'),
@@ -61,17 +68,26 @@ GESTURE_COLOR = {
     'none': '#555555',
 }
 
-# ── Palette ──────────────────────────────────────────────────────
-BG_DEEP    = "#080C10"
-BG_PANEL   = "#0D1117"
-BG_CARD    = "#161B22"
-BG_CARD2   = "#1C2128"
-ACCENT     = "#00E5A0"
-ACCENT2    = "#4FC3F7"
-TEXT_PRI   = "#E6EDF3"
-TEXT_SEC   = "#8B949E"
-TEXT_DIM   = "#3D444D"
-BORDER     = "#21262D"
+BG_DEEP  = "#080C10"
+BG_PANEL = "#0D1117"
+BG_CARD  = "#161B22"
+BG_CARD2 = "#1C2128"
+ACCENT   = "#00E5A0"
+ACCENT2  = "#4FC3F7"
+ACCENT3  = "#CE93D8"   # لون وضع الأحرف
+TEXT_PRI = "#E6EDF3"
+TEXT_SEC = "#8B949E"
+TEXT_DIM = "#3D444D"
+BORDER   = "#21262D"
+
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (0, 9), (9, 10), (10, 11), (11, 12),
+    (0, 13), (13, 14), (14, 15), (15, 16),
+    (0, 17), (17, 18), (18, 19), (19, 20),
+    (5, 9), (9, 13), (13, 17),
+]
 
 # ── TTS ─────────────────────────────────────────────────────────
 tts_queue = queue.Queue()
@@ -107,7 +123,7 @@ def speak(text):
     tts_queue.put(text)
 
 
-# ── Feature Extraction ──────────────────────────────────────────
+# ── Feature Extraction (Words Mode) ─────────────────────────────
 def extract_landmarks(hand_lm):
     pts = []
     for lm in hand_lm.landmark:
@@ -121,6 +137,7 @@ def normalize_landmarks(lm):
     return lm.flatten()
 
 def extract_two_hands_features(results):
+    """استخراج features لوضع الكلمات — إيدين"""
     if not results.multi_hand_landmarks:
         return None
     if len(results.multi_hand_landmarks) >= 2:
@@ -141,6 +158,22 @@ def extract_two_hands_features(results):
         label = results.multi_handedness[0].classification[0].label
         return np.concatenate([feats, zeros] if label == "Left" else [zeros, feats])
 
+def extract_single_hand_features(results):
+    """استخراج features لوضع الأحرف — يد وحدة"""
+    if not results.multi_hand_landmarks:
+        return None
+    hand_lm   = results.multi_hand_landmarks[0]
+    landmarks = []
+    for lm in hand_lm.landmark:
+        landmarks.extend([lm.x, lm.y, lm.z])
+    landmarks = np.array(landmarks).reshape(-1, 3)
+    wrist     = landmarks[0]
+    landmarks = landmarks - wrist
+    max_dist  = np.max(np.linalg.norm(landmarks, axis=1))
+    if max_dist > 0:
+        landmarks = landmarks / max_dist
+    return landmarks.flatten()
+
 def compute_motion_features(buf):
     arr = np.array(list(buf))
     vel = np.zeros_like(arr); acc = np.zeros_like(arr)
@@ -149,10 +182,9 @@ def compute_motion_features(buf):
     return np.concatenate([arr, vel, acc], axis=1)
 
 def predict_gesture(buf, model, gesture_names, use_motion=True):
-    if len(buf) < 15:  # ← انتظر 15 فريم بس بدل 30
+    """التنبؤ في وضع الكلمات"""
+    if len(buf) < 15:
         return "Detecting...", 0.0
-
-    # لو buffer أقل من 30 — كمّل بتكرار آخر فريم
     if len(buf) < SEQUENCE_LENGTH:
         arr = list(buf)
         while len(arr) < SEQUENCE_LENGTH:
@@ -160,10 +192,9 @@ def predict_gesture(buf, model, gesture_names, use_motion=True):
         buf_complete = deque(arr)
     else:
         buf_complete = buf
-
-    seq    = compute_motion_features(buf_complete) if use_motion else np.array(list(buf_complete))
-    seq    = seq.reshape(1, SEQUENCE_LENGTH, -1)
-    preds  = model.predict(seq, verbose=0)[0]
+    seq        = compute_motion_features(buf_complete) if use_motion else np.array(list(buf_complete))
+    seq        = seq.reshape(1, SEQUENCE_LENGTH, -1)
+    preds      = model.predict(seq, verbose=0)[0]
     max_idx    = np.argmax(preds)
     confidence = preds[max_idx]
     sorted_p   = np.sort(preds)[::-1]
@@ -175,16 +206,410 @@ def predict_gesture(buf, model, gesture_names, use_motion=True):
         return "Uncertain", confidence
     return gesture, confidence
 
-# ── Animated Ring Widget ─────────────────────────────────────────
+def predict_letter(features, letters_model, classes):
+    """التنبؤ في وضع الأحرف"""
+    if features is None:
+        return "Detecting...", 0.0
+    features   = features.reshape(1, -1)
+    preds      = letters_model.predict(features, verbose=0)[0]
+    max_idx    = np.argmax(preds)
+    confidence = preds[max_idx]
+    if confidence < LETTER_CONFIDENCE:
+        return "Uncertain", confidence
+    return classes[max_idx].upper(), confidence
+
+
+# ── GIF Loader ──────────────────────────────────────────────────
+def load_gif_frames(gesture, size=400):
+    frames   = []
+    gif_path = os.path.join(GIF_DIR, f'{gesture}.gif')
+    if not os.path.exists(gif_path):
+        return frames
+    try:
+        from PIL import Image, ImageSequence
+        gif = Image.open(gif_path)
+        for frame in ImageSequence.Iterator(gif):
+            frame_rgb = frame.convert('RGB').resize((size, size))
+            data      = frame_rgb.tobytes('raw', 'RGB')
+            qimg      = QImage(data, size, size, QImage.Format.Format_RGB888)
+            frames.append(QPixmap.fromImage(qimg))
+    except Exception as e:
+        print(f"  ⚠️ GIF error {gesture}: {e}")
+    return frames
+
+
+# ══════════════════════════════════════════════════════════════
+# ── Sidebar Button ────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+class SidebarBtn(QPushButton):
+    def __init__(self, gesture, parent=None):
+        super().__init__(parent)
+        self.gesture  = gesture
+        self.emoji    = GESTURE_EMOJI.get(gesture.lower(), '🤚')
+        self.color    = GESTURE_COLOR.get(gesture.lower(), ACCENT)
+        self.selected = False
+        self.setText(f"{self.emoji}  {gesture.upper()}")
+        self.setFixedHeight(44)
+        self._update_style()
+
+    def set_selected(self, val):
+        self.selected = val
+        self._update_style()
+
+    def _hex_to_rgb(self, hex_color):
+        h = hex_color.lstrip('#')
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return f"{r},{g},{b}"
+
+    def _update_style(self):
+        if self.selected:
+            self.setStyleSheet(f"""
+                QPushButton {{
+                    background: rgba({self._hex_to_rgb(self.color)}, 0.15);
+                    color: {self.color}; border: none;
+                    border-left: 3px solid {self.color}; border-radius: 0px;
+                    font: 600 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+                }}
+            """)
+        else:
+            self.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent; color: {TEXT_SEC}; border: none;
+                    border-left: 3px solid transparent; border-radius: 0px;
+                    font: 500 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+                }}
+                QPushButton:hover {{ background: {BG_CARD}; color: {TEXT_PRI}; }}
+            """)
+
+
+# ══════════════════════════════════════════════════════════════
+# ── Intro Page ────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+class IntroPage(QWidget):
+    def __init__(self, on_learn, on_live, parent=None):
+        super().__init__(parent)
+        self.on_learn = on_learn
+        self.on_live  = on_live
+        self._angle   = 0
+        self._build()
+        self._anim_timer = QTimer()
+        self._anim_timer.timeout.connect(self._tick)
+        self._anim_timer.start(50)
+
+    def _tick(self):
+        self._angle = (self._angle + 1) % 360
+        self.update()
+
+    def _build(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addStretch(2)
+
+        emoji_lbl = QLabel("🤟")
+        emoji_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        emoji_lbl.setStyleSheet("font-size: 80px; border: none; background: transparent;")
+        layout.addWidget(emoji_lbl)
+        layout.addSpacing(20)
+
+        title = QLabel("ASL Translator")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet(
+            f"color: {TEXT_PRI}; font: 800 52px 'Segoe UI'; "
+            "background: transparent; border: none; letter-spacing: 2px;"
+        )
+        layout.addWidget(title)
+        layout.addSpacing(12)
+
+        sub = QLabel("Bridging worlds through the power of sign language")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setStyleSheet(
+            f"color: {TEXT_SEC}; font: 400 16px 'Segoe UI'; background: transparent; border: none;"
+        )
+        layout.addWidget(sub)
+        layout.addSpacing(8)
+
+        stat = QLabel("70 million deaf people worldwide · 200+ sign languages")
+        stat.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        stat.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 400 13px 'Segoe UI'; background: transparent; border: none;"
+        )
+        layout.addWidget(stat)
+        layout.addSpacing(50)
+
+        btn_row = QHBoxLayout()
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        btn_row.setSpacing(20)
+
+        learn_btn = QPushButton("📚  Learn Signs")
+        learn_btn.setFixedSize(200, 56)
+        learn_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {BG_CARD}; color: {ACCENT2};
+                border: 1px solid {ACCENT2}; border-radius: 12px;
+                font: 600 15px 'Segoe UI';
+            }}
+            QPushButton:hover {{ background: rgba(79,195,247,0.12); }}
+        """)
+        learn_btn.clicked.connect(self.on_learn)
+
+        live_btn = QPushButton("🎯  Start Translating")
+        live_btn.setFixedSize(200, 56)
+        live_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {ACCENT}; color: #000;
+                border: none; border-radius: 12px;
+                font: 700 15px 'Segoe UI';
+            }}
+            QPushButton:hover {{ background: #00ffb3; }}
+        """)
+        live_btn.clicked.connect(self.on_live)
+
+        btn_row.addWidget(learn_btn)
+        btn_row.addWidget(live_btn)
+        layout.addLayout(btn_row)
+        layout.addStretch(2)
+
+        ver = QLabel("Real-time · Offline · Privacy-first")
+        ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ver.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 400 11px 'Segoe UI'; background: transparent; border: none;"
+        )
+        layout.addWidget(ver)
+        layout.addSpacing(20)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h   = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor(BG_DEEP))
+        cx, cy = w // 2, h // 2
+        for i, (radius, alpha) in enumerate([(300, 15), (220, 20), (150, 25)]):
+            angle_rad = math.radians(self._angle + i * 120)
+            dx = math.cos(angle_rad) * 60
+            dy = math.sin(angle_rad) * 40
+            c  = QColor(ACCENT if i % 2 == 0 else ACCENT2)
+            c.setAlpha(alpha)
+            p.setPen(QPen(c, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(
+                int(cx + dx - radius), int(cy + dy - radius),
+                radius * 2, radius * 2
+            )
+        p.end()
+
+
+# ══════════════════════════════════════════════════════════════
+# ── Learn Page ────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+class LearnPage(QWidget):
+    def __init__(self, on_back, parent=None):
+        super().__init__(parent)
+        self.on_back         = on_back
+        self.gesture_list    = []
+        self.current_gesture = None
+        self.gif_frames      = []
+        self.current_frame   = 0
+        self.sidebar_btns    = {}
+
+        self.gif_timer = QTimer()
+        self.gif_timer.timeout.connect(self._next_gif_frame)
+
+        self._load_gesture_list()
+        self._build()
+
+        if self.gesture_list:
+            self._select_gesture(self.gesture_list[0])
+
+    def _load_gesture_list(self):
+        if os.path.exists(GIF_DIR):
+            self.gesture_list = [f.stem for f in sorted(Path(GIF_DIR).glob('*.gif'))]
+        else:
+            self.gesture_list = []
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        header = QWidget()
+        header.setFixedHeight(60)
+        header.setStyleSheet(f"background: {BG_PANEL}; border-bottom: 1px solid {BORDER};")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(20, 0, 20, 0)
+
+        back_btn = QPushButton("← Back")
+        back_btn.setFixedSize(80, 34)
+        back_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {BG_CARD2}; color: {TEXT_SEC};
+                border: 1px solid {BORDER}; border-radius: 8px;
+                font: 600 12px 'Segoe UI';
+            }}
+            QPushButton:hover {{ color: {TEXT_PRI}; border-color: {ACCENT}; }}
+        """)
+        back_btn.clicked.connect(self.on_back)
+
+        title = QLabel("📚  Sign Language Library")
+        title.setStyleSheet(f"color: {TEXT_PRI}; font: 700 18px 'Segoe UI'; border: none;")
+
+        count_lbl = QLabel(f"{len(self.gesture_list)} gestures available")
+        count_lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 400 12px 'Segoe UI'; border: none;")
+
+        hl.addWidget(back_btn)
+        hl.addSpacing(20)
+        hl.addWidget(title)
+        hl.addStretch()
+        hl.addWidget(count_lbl)
+        root.addWidget(header)
+
+        body_layout = QHBoxLayout()
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+
+        sidebar = QWidget()
+        sidebar.setFixedWidth(240)
+        sidebar.setStyleSheet(f"background: {BG_PANEL}; border-right: 1px solid {BORDER};")
+        sidebar_vl = QVBoxLayout(sidebar)
+        sidebar_vl.setContentsMargins(0, 12, 0, 12)
+        sidebar_vl.setSpacing(4)
+
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("🔍  Search...")
+        self.search_box.setFixedHeight(36)
+        self.search_box.setStyleSheet(f"""
+            QLineEdit {{
+                background: {BG_CARD}; color: {TEXT_PRI};
+                border: 1px solid {BORDER}; border-radius: 8px;
+                font: 400 13px 'Segoe UI'; padding: 0 12px;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+        """)
+        self.search_box.textChanged.connect(self._filter_gestures)
+
+        search_wrap = QHBoxLayout()
+        search_wrap.setContentsMargins(12, 0, 12, 8)
+        search_wrap.addWidget(self.search_box)
+        sidebar_vl.addLayout(search_wrap)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{ background: {BG_PANEL}; width: 4px; border-radius: 2px; }}
+            QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 2px; }}
+        """)
+
+        self.sidebar_content = QWidget()
+        self.sidebar_content.setStyleSheet("background: transparent;")
+        self.sidebar_vl = QVBoxLayout(self.sidebar_content)
+        self.sidebar_vl.setContentsMargins(0, 0, 0, 0)
+        self.sidebar_vl.setSpacing(2)
+
+        for gesture in self.gesture_list:
+            btn = SidebarBtn(gesture)
+            btn.clicked.connect(lambda checked, g=gesture: self._select_gesture(g))
+            self.sidebar_btns[gesture] = btn
+            self.sidebar_vl.addWidget(btn)
+
+        self.sidebar_vl.addStretch()
+        scroll.setWidget(self.sidebar_content)
+        sidebar_vl.addWidget(scroll)
+        body_layout.addWidget(sidebar)
+
+        display_widget = QWidget()
+        display_widget.setStyleSheet(f"background: {BG_DEEP};")
+        display_vl = QVBoxLayout(display_widget)
+        display_vl.setContentsMargins(40, 40, 40, 40)
+        display_vl.setSpacing(24)
+        display_vl.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.gesture_title = QLabel("Select a gesture")
+        self.gesture_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.gesture_title.setStyleSheet(
+            f"color: {TEXT_PRI}; font: 800 36px 'Segoe UI'; border: none;"
+        )
+        display_vl.addWidget(self.gesture_title)
+
+        gif_frame = QFrame()
+        gif_frame.setStyleSheet(f"""
+            QFrame {{ background: {BG_CARD}; border: 1px solid {BORDER}; border-radius: 20px; }}
+        """)
+        gif_inner = QVBoxLayout(gif_frame)
+        gif_inner.setContentsMargins(20, 20, 20, 20)
+
+        self.gif_label = QLabel("← Select a gesture from the list")
+        self.gif_label.setFixedSize(400, 400)
+        self.gif_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.gif_label.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 400 16px 'Segoe UI'; border: none;"
+        )
+        gif_inner.addWidget(self.gif_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        display_vl.addWidget(gif_frame, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        body_layout.addWidget(display_widget, stretch=1)
+
+        body_widget = QWidget()
+        body_widget.setLayout(body_layout)
+        root.addWidget(body_widget, stretch=1)
+
+    def _select_gesture(self, gesture):
+        if self.current_gesture and self.current_gesture in self.sidebar_btns:
+            self.sidebar_btns[self.current_gesture].set_selected(False)
+        self.current_gesture = gesture
+        if gesture in self.sidebar_btns:
+            self.sidebar_btns[gesture].set_selected(True)
+
+        self.gif_timer.stop()
+        self.gif_frames    = load_gif_frames(gesture, size=400)
+        self.current_frame = 0
+
+        color = GESTURE_COLOR.get(gesture.lower(), ACCENT)
+        emoji = GESTURE_EMOJI.get(gesture.lower(), '🤚')
+
+        self.gesture_title.setText(f"{emoji}  {gesture.upper()}")
+        self.gesture_title.setStyleSheet(
+            f"color: {color}; font: 800 36px 'Segoe UI'; border: none;"
+        )
+
+        if self.gif_frames:
+            self.gif_label.setPixmap(self.gif_frames[0])
+            self.gif_label.setStyleSheet("border: none;")
+            self.gif_timer.start(80)
+        else:
+            self.gif_label.setText("No GIF available")
+            self.gif_label.setStyleSheet(
+                f"color: {TEXT_DIM}; font: 400 16px 'Segoe UI'; border: none;"
+            )
+
+    def _next_gif_frame(self):
+        if self.gif_frames:
+            self.current_frame = (self.current_frame + 1) % len(self.gif_frames)
+            self.gif_label.setPixmap(self.gif_frames[self.current_frame])
+
+    def _filter_gestures(self, text):
+        text = text.lower().strip()
+        for gesture, btn in self.sidebar_btns.items():
+            btn.setVisible(text == '' or text in gesture.lower())
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(0, 0, self.width(), self.height(), QColor(BG_DEEP))
+        p.end()
+
+
+# ══════════════════════════════════════════════════════════════
+# ── Shared Widgets ────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
 class ConfidenceRing(QWidget):
-    """Circular confidence indicator with smooth animation"""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(180, 180)
-        self._value    = 0.0
-        self._color    = QColor(ACCENT)
-        self._text     = "—"
-        self._subtext  = ""
+        self._value   = 0.0
+        self._color   = QColor(ACCENT)
+        self._text    = "—"
+        self._subtext = ""
 
     def setValue(self, v, color=None, text="", subtext=""):
         self._value   = max(0.0, min(1.0, v))
@@ -197,32 +622,26 @@ class ConfidenceRing(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
         w, h   = self.width(), self.height()
         cx, cy = w // 2, h // 2
         r      = min(w, h) // 2 - 14
 
-        # Background circle
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(BG_CARD2))
         p.drawEllipse(cx - r - 8, cy - r - 8, (r + 8) * 2, (r + 8) * 2)
 
-        # Track ring
         pen = QPen(QColor(BORDER), 6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
 
-        # Progress arc
         if self._value > 0:
             pen2 = QPen(self._color, 6)
             pen2.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen2)
-            span = int(-self._value * 360 * 16)
-            p.drawArc(cx - r, cy - r, r * 2, r * 2, 90 * 16, span)
+            p.drawArc(cx - r, cy - r, r * 2, r * 2, 90 * 16, int(-self._value * 360 * 16))
 
-        # Glow dot at tip
         if self._value > 0.02:
             angle_rad = (90 - self._value * 360) * 3.14159 / 180
             dx = r * np.cos(angle_rad)
@@ -234,30 +653,22 @@ class ConfidenceRing(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.drawEllipse(int(cx + dx - 8), int(cy + dy - 8), 16, 16)
 
-        # Center text
         p.setPen(QColor(TEXT_PRI))
-        f = QFont("Segoe UI", 22, QFont.Weight.Bold)
-        p.setFont(f)
+        p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
         p.drawText(QRect(cx - r, cy - 22, r * 2, 28), Qt.AlignmentFlag.AlignCenter, self._text)
-
         p.setPen(QColor(TEXT_SEC))
-        f2 = QFont("Segoe UI", 9)
-        p.setFont(f2)
+        p.setFont(QFont("Segoe UI", 9))
         p.drawText(QRect(cx - r, cy + 8, r * 2, 20), Qt.AlignmentFlag.AlignCenter, self._subtext)
-
         p.end()
 
 
-# ── Pulse Label ──────────────────────────────────────────────────
 class GestureDisplay(QWidget):
-    """Big gesture name with emoji and color accent"""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(110)
-        self._gesture  = "No hand"
-        self._emoji    = "🤚"
-        self._color    = QColor("#555555")
-        self._alpha    = 255
+        self._gesture = "No hand"
+        self._emoji   = "🤚"
+        self._color   = QColor("#555555")
 
     def setGesture(self, gesture, emoji, color):
         self._gesture = gesture.upper()
@@ -269,10 +680,9 @@ class GestureDisplay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
+        c    = self._color
 
-        # Subtle gradient background
         grad = QLinearGradient(0, 0, w, 0)
-        c = self._color
         grad.setColorAt(0, QColor(c.red(), c.green(), c.blue(), 18))
         grad.setColorAt(1, QColor(0, 0, 0, 0))
         p.setBrush(QBrush(grad))
@@ -281,48 +691,38 @@ class GestureDisplay(QWidget):
         path.addRoundedRect(0, 0, w, h, 12, 12)
         p.drawPath(path)
 
-        # Left accent bar
-        p.setBrush(self._color)
+        p.setBrush(c)
         p.drawRoundedRect(0, 16, 4, h - 32, 2, 2)
 
-        # Emoji
         p.setPen(QColor(TEXT_PRI))
-        ef = QFont("Segoe UI Emoji", 30)
-        p.setFont(ef)
+        p.setFont(QFont("Segoe UI Emoji", 30))
         p.drawText(QRect(16, 0, 56, h), Qt.AlignmentFlag.AlignVCenter, self._emoji)
 
-        # Gesture name
-        p.setPen(self._color)
-        gf = QFont("Segoe UI", 28, QFont.Weight.Bold)
-        p.setFont(gf)
+        p.setPen(c)
+        p.setFont(QFont("Segoe UI", 28, QFont.Weight.Bold))
         p.drawText(QRect(78, 0, w - 78, h - 20),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    self._gesture)
-
         p.end()
 
 
-# ── Card Widget ──────────────────────────────────────────────────
 def make_card(title="", bg=BG_CARD):
     frame = QFrame()
     frame.setStyleSheet(f"""
-        QFrame {{
-            background: {bg};
-            border: 1px solid {BORDER};
-            border-radius: 12px;
-        }}
+        QFrame {{ background: {bg}; border: 1px solid {BORDER}; border-radius: 12px; }}
     """)
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(16, 14, 16, 14)
     layout.setSpacing(8)
     if title:
         lbl = QLabel(title)
-        lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 700 9px 'Segoe UI'; letter-spacing: 2px; border: none;")
+        lbl.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 700 9px 'Segoe UI'; letter-spacing: 2px; border: none;"
+        )
         layout.addWidget(lbl)
     return frame, layout
 
 
-# ── Stat Badge ───────────────────────────────────────────────────
 def make_stat(label, value, color=ACCENT):
     w  = QWidget()
     vl = QVBoxLayout(w)
@@ -339,32 +739,25 @@ def make_stat(label, value, color=ACCENT):
     return w, v
 
 
-# ── Main Window ──────────────────────────────────────────────────
-class ASLMainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("ASL Translator")
-        self.setMinimumSize(1280, 800)
-        self.resize(1440, 860)
-        self.setStyleSheet(f"QMainWindow {{ background: {BG_DEEP}; }}")
+# ══════════════════════════════════════════════════════════════
+# ── Live Page ─────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+class LivePage(QWidget):
+    def __init__(self, words_model, words_metadata, gesture_names, use_motion,
+                 model_accuracy, letters_model, letters_classes, on_back, parent=None):
+        super().__init__(parent)
 
-        # ── Load model ──
-        self.model, self.metadata = self._load_model()
-        if self.model is None:
-            self._fatal("No trained model found!\n\nRun train_model.py first.")
-            return
+        # ── Models ──
+        self.words_model    = words_model
+        self.letters_model  = letters_model
+        self.letters_classes= letters_classes
+        self.gesture_names  = gesture_names
+        self.use_motion     = use_motion
+        self.model_accuracy = model_accuracy
+        self.on_back        = on_back
 
-        if self.metadata:
-            self.gesture_names   = self.metadata.get('gesture_names', [])
-            shape                = self.metadata.get('input_shape', [0, 378])
-            self.use_motion      = shape[1] > 126 if len(shape) > 1 else True
-            self.model_accuracy = self.metadata.get('ensemble_accuracy', 0)
-        else:
-            self.gesture_names  = ['hello', 'thanks', 'yes', 'no', 'help', 'please', 'sorry',
-            'stop', 'loveyou', 'good', 'I', 'father', 'mother',
-            'want', 'what', 'cat','more', 'goto','sign','done']
-            self.use_motion     = True
-            self.model_accuracy = 0.0
+        # ── Mode: 'words' or 'letters' ──
+        self.current_mode = 'words'
 
         # ── State ──
         self.landmarks_buffer   = deque(maxlen=SEQUENCE_LENGTH)
@@ -378,72 +771,73 @@ class ASLMainWindow(QMainWindow):
         self.sentence_words     = []
         self.last_word_time     = 0
         self.total_detections   = 0
-        self.gesture_counts     = {g: 0 for g in self.gesture_names}
+        self.gesture_counts     = {}
         self.session_start      = datetime.now()
         self.fps                = 0.0
         self._fps_counter       = 0
         self._fps_time          = time.time()
 
-        # ── MediaPipe ──
+        # ── Letter Mode State ──
+        self._current_letter    = None   # الحرف اللي عم يشوفه هلق
+        self._letter_hold_start = 0      # وقت ما بدأ يشوف الحرف
+        self._last_added_time   = 0      # وقت ما انضاف آخر حرف
+        self._letter_confirmed  = False  # هل الحرف اتأكد
+        self._letter_word       = ""     # الكلمة اللي عم تتبنى من الأحرف
+
         import mediapipe as mp
-        self.mp_hands    = mp.solutions.hands
-        self.mp_drawing  = mp.solutions.drawing_utils
-        self.mp_styles   = mp.solutions.drawing_styles
-        self.hands       = self.mp_hands.Hands(
+        self.mp_hands   = mp.solutions.hands
+        self.mp_drawing = mp.solutions.drawing_utils
+        self.mp_styles  = mp.solutions.drawing_styles
+        self.hands      = self.mp_hands.Hands(
             static_image_mode=False, max_num_hands=2,
             min_detection_confidence=0.7, min_tracking_confidence=0.5
         )
 
-        # ── Camera ──
         self.cap = cv2.VideoCapture(1)
         if not self.cap.isOpened():
             self.cap = cv2.VideoCapture(0)
 
-        # ── Build UI ──
         self._build_ui()
 
-        # ── Timer ──
         self.timer = QTimer()
         self.timer.timeout.connect(self._update_frame)
-        self.timer.start(16)   # ~60 fps
+        self.timer.start(16)
 
         self.stats_timer = QTimer()
         self.stats_timer.timeout.connect(self._update_stats)
         self.stats_timer.start(1000)
 
-    # ── Model Loader ────────────────────────────────────────────
-    def _load_model(self):
-        from tensorflow import keras
-        for mp_, meta_ in MODEL_SEARCH_PATHS:
-            if os.path.exists(mp_):
-                try:
-                    model = keras.models.load_model(mp_)
-                    meta  = None
-                    if os.path.exists(meta_):
-                        with open(meta_, 'rb') as f:
-                            meta = pickle.load(f)
-                    print(f"✓ Loaded: {mp_}")
-                    return model, meta
-                except Exception as e:
-                    print(f"  Failed {mp_}: {e}")
-        return None, None
+    def stop(self):
+        self.timer.stop()
+        self.stats_timer.stop()
+        if hasattr(self, 'cap'):
+            self.cap.release()
+        if hasattr(self, 'hands'):
+            self.hands.close()
 
-    # ── UI Builder ──────────────────────────────────────────────
     def _build_ui(self):
-        root = QWidget()
-        root.setStyleSheet(f"background: {BG_DEEP};")
-        self.setCentralWidget(root)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
-        root_vl = QVBoxLayout(root)
-        root_vl.setContentsMargins(0, 0, 0, 0)
-        root_vl.setSpacing(0)
-
-        # ═══ HEADER ═══
+        # Header
         header = QWidget()
         header.setFixedHeight(54)
         header.setStyleSheet(f"background: {BG_PANEL}; border-bottom: 1px solid {BORDER};")
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 0, 24, 0)
+
+        back_btn = QPushButton("← Back")
+        back_btn.setFixedSize(80, 34)
+        back_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {BG_CARD2}; color: {TEXT_SEC};
+                border: 1px solid {BORDER}; border-radius: 8px;
+                font: 600 12px 'Segoe UI';
+            }}
+            QPushButton:hover {{ color: {TEXT_PRI}; border-color: {ACCENT}; }}
+        """)
+        back_btn.clicked.connect(self.on_back)
 
         title = QLabel("✋  ASL Translator")
         title.setStyleSheet(f"color: {TEXT_PRI}; font: 700 18px 'Segoe UI'; letter-spacing: 1px;")
@@ -451,38 +845,34 @@ class ASLMainWindow(QMainWindow):
         self.header_status = QLabel("● LIVE")
         self.header_status.setStyleSheet(f"color: {ACCENT}; font: 600 12px 'Segoe UI';")
 
-        meta_lbl = QLabel(
-            f"Accuracy {self.model_accuracy*100:.1f}%   ·   "
-            f"{len(self.gesture_names)} gestures   ·   "
-            f"Threshold {CONFIDENCE_THRESHOLD*100:.0f}%"
+        self.meta_lbl = QLabel(
+            f"Accuracy {self.model_accuracy * 100:.1f}%   ·   "
+            f"{len(self.gesture_names)} gestures   ·   Words Mode"
         )
-        meta_lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 400 11px 'Segoe UI';")
+        self.meta_lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 400 11px 'Segoe UI';")
 
+        hl.addWidget(back_btn)
+        hl.addSpacing(16)
         hl.addWidget(title)
         hl.addWidget(self.header_status)
         hl.addStretch()
-        hl.addWidget(meta_lbl)
-        root_vl.addWidget(header)
+        hl.addWidget(self.meta_lbl)
+        root_layout.addWidget(header)
 
-        # ═══ BODY ═══
+        # Body
         body = QWidget()
         body.setStyleSheet(f"background: {BG_DEEP};")
-        bl   = QHBoxLayout(body)
+        bl = QHBoxLayout(body)
         bl.setContentsMargins(16, 16, 16, 16)
         bl.setSpacing(14)
 
-        # ── LEFT (video) ──
+        # Left (video)
         left_vl = QVBoxLayout()
         left_vl.setSpacing(10)
 
-        # Video frame
         video_card = QFrame()
         video_card.setStyleSheet(f"""
-            QFrame {{
-                background: #000;
-                border: 1px solid {BORDER};
-                border-radius: 14px;
-            }}
+            QFrame {{ background: #000; border: 1px solid {BORDER}; border-radius: 14px; }}
         """)
         vl_inner = QVBoxLayout(video_card)
         vl_inner.setContentsMargins(4, 4, 4, 4)
@@ -493,7 +883,7 @@ class ASLMainWindow(QMainWindow):
         vl_inner.addWidget(self.video_label)
         left_vl.addWidget(video_card, stretch=1)
 
-        # Sentence builder
+        # Sentence Builder
         sent_card, sent_layout = make_card("SENTENCE BUILDER")
         sent_card.setFixedHeight(72)
         sent_row = QHBoxLayout()
@@ -516,35 +906,32 @@ class ASLMainWindow(QMainWindow):
         sent_row.addWidget(clear_sent)
         sent_layout.addLayout(sent_row)
         left_vl.addWidget(sent_card)
-
         bl.addLayout(left_vl, stretch=1)
 
-        # ── RIGHT PANEL ──
+        # Right Panel
         right_vl = QVBoxLayout()
         right_vl.setSpacing(10)
         right_vl.setContentsMargins(0, 0, 0, 0)
-
         right_w = QWidget()
         right_w.setFixedWidth(300)
         right_w.setLayout(right_vl)
 
-        # Detection card
+        # Detection
         det_card, det_layout = make_card("DETECTION")
-
         self.gesture_display = GestureDisplay()
         det_layout.addWidget(self.gesture_display)
 
-        # Confidence ring
         ring_row = QHBoxLayout()
         ring_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conf_ring = ConfidenceRing()
         ring_row.addWidget(self.conf_ring)
         det_layout.addLayout(ring_row)
 
-        # Buffer bar
         buf_row = QHBoxLayout()
         self.buf_label = QLabel(f"Buffer  0 / {SEQUENCE_LENGTH}")
-        self.buf_label.setStyleSheet(f"color: {TEXT_DIM}; font: 400 10px 'Segoe UI'; border: none;")
+        self.buf_label.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 400 10px 'Segoe UI'; border: none;"
+        )
         buf_row.addWidget(self.buf_label)
         buf_row.addStretch()
         det_layout.addLayout(buf_row)
@@ -561,10 +948,40 @@ class ASLMainWindow(QMainWindow):
         det_layout.addWidget(self.buf_bar)
         right_vl.addWidget(det_card)
 
-        # Controls card
+        # Controls
         ctrl_card, ctrl_layout = make_card("CONTROLS")
 
-        self.tts_btn = self._make_toggle("🔊  Text-to-Speech", True, self._toggle_tts)
+        # ── Mode Toggle ── (الإضافة الرئيسية)
+        self.mode_btn = QPushButton("💬  Words Mode")
+        self.mode_btn.setCheckable(True)
+        self.mode_btn.setChecked(False)
+        self.mode_btn.setFixedHeight(40)
+        self.mode_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(0,229,160,0.12);
+                color: {ACCENT};
+                border: 1px solid {ACCENT};
+                border-radius: 8px;
+                font: 700 13px 'Segoe UI';
+            }}
+            QPushButton:checked {{
+                background: rgba(206,147,216,0.12);
+                color: {ACCENT3};
+                border: 1px solid {ACCENT3};
+            }}
+        """)
+        self.mode_btn.clicked.connect(self._toggle_mode)
+        ctrl_layout.addWidget(self.mode_btn)
+
+        # letter buffer label — يظهر الحرف الحالي لما تكون بـ letters mode
+        self.letter_preview = QLabel("")
+        self.letter_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.letter_preview.setStyleSheet(
+            f"color: {ACCENT3}; font: 700 20px 'Segoe UI'; border: none;"
+        )
+        ctrl_layout.addWidget(self.letter_preview)
+
+        self.tts_btn = self._make_toggle("🔊  Text-to-Speech", True,  self._toggle_tts)
         self.lm_btn  = self._make_toggle("👁  Show Landmarks",  False, self._toggle_landmarks)
         ctrl_layout.addWidget(self.tts_btn)
         ctrl_layout.addWidget(self.lm_btn)
@@ -575,7 +992,6 @@ class ASLMainWindow(QMainWindow):
         self.pause_btn.setFixedHeight(36)
         self.pause_btn.setStyleSheet(self._btn_style(BG_CARD2, BORDER))
         self.pause_btn.clicked.connect(self._toggle_pause)
-
         clr_btn = QPushButton("🗑  Clear")
         clr_btn.setFixedHeight(36)
         clr_btn.setStyleSheet(self._btn_style("#7f0000", "#b71c1c"))
@@ -585,20 +1001,17 @@ class ASLMainWindow(QMainWindow):
         ctrl_layout.addLayout(btn_row)
         right_vl.addWidget(ctrl_card)
 
-        # Stats card
+        # Stats
         stats_card, stats_layout = make_card("SESSION")
         stats_row = QHBoxLayout()
         stats_row.setSpacing(0)
-
-        self.stat_det_w,  self.stat_det  = make_stat("DETECTIONS", "0",      ACCENT)
-        self.stat_fps_w,  self.stat_fps  = make_stat("FPS",         "0",      ACCENT2)
+        self.stat_det_w,  self.stat_det  = make_stat("DETECTIONS", "0",     ACCENT)
+        self.stat_fps_w,  self.stat_fps  = make_stat("FPS",         "0",     ACCENT2)
         self.stat_time_w, self.stat_time = make_stat("SESSION",     "00:00", TEXT_SEC)
-
         stats_row.addWidget(self.stat_det_w)
         stats_row.addWidget(self.stat_fps_w)
         stats_row.addWidget(self.stat_time_w)
         stats_layout.addLayout(stats_row)
-
         self.top_gesture_lbl = QLabel("Top gesture: —")
         self.top_gesture_lbl.setStyleSheet(
             f"color: {TEXT_DIM}; font: 400 10px 'Segoe UI'; border: none;"
@@ -607,45 +1020,73 @@ class ASLMainWindow(QMainWindow):
         stats_layout.addWidget(self.top_gesture_lbl)
         right_vl.addWidget(stats_card)
 
-        # History card
+        # History
         hist_card, hist_layout = make_card("HISTORY")
         self.history_box = QTextEdit()
         self.history_box.setReadOnly(True)
         self.history_box.setStyleSheet(f"""
             QTextEdit {{
-                background: {BG_DEEP};
-                color: {TEXT_SEC};
+                background: {BG_DEEP}; color: {TEXT_SEC};
                 font: 12px 'Courier New';
-                border: 1px solid {BORDER};
-                border-radius: 8px;
-                padding: 8px;
+                border: 1px solid {BORDER}; border-radius: 8px; padding: 8px;
             }}
         """)
         hist_layout.addWidget(self.history_box)
         right_vl.addWidget(hist_card, stretch=1)
 
         bl.addWidget(right_w)
-        root_vl.addWidget(body, stretch=1)
+        root_layout.addWidget(body, stretch=1)
 
-        # ═══ STATUS BAR ═══
+        # Status Bar
         sb = QWidget()
         sb.setFixedHeight(28)
         sb.setStyleSheet(f"background: {BG_PANEL}; border-top: 1px solid {BORDER};")
         sbl = QHBoxLayout(sb)
         sbl.setContentsMargins(20, 0, 20, 0)
-
         self.fps_lbl = QLabel("FPS: —")
         self.fps_lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 400 11px 'Segoe UI';")
-
         self.status_lbl = QLabel("🟢  Ready")
         self.status_lbl.setStyleSheet(f"color: {ACCENT}; font: 400 11px 'Segoe UI';")
-
         sbl.addWidget(self.fps_lbl)
         sbl.addStretch()
         sbl.addWidget(self.status_lbl)
-        root_vl.addWidget(sb)
+        root_layout.addWidget(sb)
 
-    # ── Helpers ─────────────────────────────────────────────────
+    # ── Mode Toggle ─────────────────────────────────────────────
+    def _toggle_mode(self):
+        """التبديل بين وضع الكلمات ووضع الأحرف"""
+        if self.mode_btn.isChecked():
+            # وضع الأحرف
+            self.current_mode = 'letters'
+            self.mode_btn.setText("🔤  Letters Mode")
+            self.landmarks_buffer.clear()
+            self.prediction_history.clear()
+            self._current_letter   = None
+            self._letter_confirmed = False
+            self._letter_word      = ""
+            self.letter_preview.setText("")
+            self.header_status.setText("🔤 LETTERS")
+            self.header_status.setStyleSheet(f"color: {ACCENT3}; font: 600 12px 'Segoe UI';")
+            self.meta_lbl.setText(
+                f"Letters Model · {len(self.letters_classes)} classes · Letters Mode"
+            )
+        else:
+            # وضع الكلمات
+            self.current_mode = 'words'
+            self.mode_btn.setText("💬  Words Mode")
+            self.landmarks_buffer.clear()
+            self.prediction_history.clear()
+            self._current_letter   = None
+            self._letter_confirmed = False
+            self._letter_word      = ""
+            self.letter_preview.setText("")
+            self.header_status.setText("● LIVE")
+            self.header_status.setStyleSheet(f"color: {ACCENT}; font: 600 12px 'Segoe UI';")
+            self.meta_lbl.setText(
+                f"Accuracy {self.model_accuracy * 100:.1f}%   ·   "
+                f"{len(self.gesture_names)} gestures   ·   Words Mode"
+            )
+
     def _btn_style(self, bg, border):
         return f"""
             QPushButton {{
@@ -676,46 +1117,58 @@ class ASLMainWindow(QMainWindow):
         btn.clicked.connect(callback)
         return btn
 
-    # ── Slots ────────────────────────────────────────────────────
-    def _toggle_tts(self):
-        self.tts_enabled = self.tts_btn.isChecked()
-
-    def _toggle_landmarks(self):
-        self.show_landmarks = self.lm_btn.isChecked()
+    def _toggle_tts(self):       self.tts_enabled   = self.tts_btn.isChecked()
+    def _toggle_landmarks(self): self.show_landmarks = self.lm_btn.isChecked()
+    def _clear_history(self):    self.history_box.clear()
+    def _clear_sentence(self):
+        self.sentence_words.clear()
+        self._current_letter   = None
+        self._letter_confirmed = False
+        self._letter_word      = ""
+        self.letter_preview.setText("")
+        self.sentence_label.setText("—")
 
     def _toggle_pause(self):
         self.is_paused = not self.is_paused
         self.pause_btn.setText("▶  Resume" if self.is_paused else "⏸  Pause")
         if self.is_paused:
             self.header_status.setText("⏸ PAUSED")
-            self.header_status.setStyleSheet(f"color: #FFB300; font: 600 12px 'Segoe UI';")
+            self.header_status.setStyleSheet("color: #FFB300; font: 600 12px 'Segoe UI';")
         else:
-            self.header_status.setText("● LIVE")
-            self.header_status.setStyleSheet(f"color: {ACCENT}; font: 600 12px 'Segoe UI';")
-
-    def _clear_history(self):
-        self.history_box.clear()
-
-    def _clear_sentence(self):
-        self.sentence_words.clear()
-        self.sentence_label.setText("—")
+            txt   = "🔤 LETTERS" if self.current_mode == 'letters' else "● LIVE"
+            color = ACCENT3     if self.current_mode == 'letters' else ACCENT
+            self.header_status.setText(txt)
+            self.header_status.setStyleSheet(f"color: {color}; font: 600 12px 'Segoe UI';")
 
     def _add_to_history(self, gesture):
         ts    = datetime.now().strftime("%H:%M:%S")
-        emoji = GESTURE_EMOJI.get(gesture.lower(), "🤚")
+        emoji = "🔤" if self.current_mode == 'letters' else GESTURE_EMOJI.get(gesture.lower(), "🤚")
         entry = f"{emoji}  {gesture:<14} {ts}"
-        self.history_box.prepend = lambda: None
         cursor = self.history_box.textCursor()
         from PyQt6.QtGui import QTextCursor
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.history_box.setTextCursor(cursor)
         self.history_box.insertPlainText(entry + "\n")
 
-    def _add_to_sentence(self, gesture):
+    def _add_to_sentence(self, word):
         now = time.time()
-        if now - self.last_word_time > 8 and self.sentence_words:
+        gap = LETTER_WORD_GAP if self.current_mode == 'letters' else 8
+        if now - self.last_word_time > gap and self.sentence_words:
             self.sentence_words.clear()
-        self.sentence_words.append(gesture)
+
+        if self.current_mode == 'letters':
+            # الأحرف تنضاف بدون مسافة — تتجمع كـ HELLO
+            if (self.sentence_words and
+                    self.sentence_words[-1].isalpha() and
+                    now - self.last_word_time < LETTER_WORD_GAP):
+                # الكلمة الأخيرة حرف — ضيف الحرف الجديد عليها
+                self.sentence_words[-1] += word
+            else:
+                # ابدأ كلمة جديدة من الأحرف
+                self.sentence_words.append(word)
+        else:
+            self.sentence_words.append(word)
+
         self.last_word_time = now
         self.sentence_label.setText("  ".join(self.sentence_words[-8:]))
 
@@ -728,11 +1181,9 @@ class ASLMainWindow(QMainWindow):
         avg_c  = np.mean([c for g, c in self.prediction_history if g == best])
         return best, avg_c
 
-    # ── Frame Update ─────────────────────────────────────────────
     def _update_frame(self):
         if self.is_paused:
             return
-
         ret, frame = self.cap.read()
         if not ret:
             return
@@ -750,31 +1201,83 @@ class ASLMainWindow(QMainWindow):
                         self.mp_styles.get_default_hand_landmarks_style(),
                         self.mp_styles.get_default_hand_connections_style()
                     )
-            feats = extract_two_hands_features(results)
-            if feats is not None:
-                self.landmarks_buffer.append(feats)
-                raw_g, raw_c = predict_gesture(
-                    self.landmarks_buffer, self.model,
-                    self.gesture_names, self.use_motion
-                )
-                self.current_gesture, self.current_confidence = \
-                    self._smooth_prediction(raw_g, raw_c)
 
-                if self.current_gesture not in ("No hand", "Detecting...", "Uncertain"):
-                    if self.current_gesture != self.prev_gesture:
-                        if self.tts_enabled:
-                            speak(self.current_gesture)
-                        self._add_to_history(self.current_gesture)
-                        self._add_to_sentence(self.current_gesture)
-                        self.total_detections += 1
-                        self.gesture_counts[self.current_gesture] = \
-                            self.gesture_counts.get(self.current_gesture, 0) + 1
-                        self.stat_det.setText(str(self.total_detections))
-                        self.prev_gesture = self.current_gesture
+            if self.current_mode == 'words':
+                # ── وضع الكلمات ──
+                feats = extract_two_hands_features(results)
+                if feats is not None:
+                    self.landmarks_buffer.append(feats)
+                    raw_g, raw_c = predict_gesture(
+                        self.landmarks_buffer, self.words_model,
+                        self.gesture_names, self.use_motion
+                    )
+                    self.current_gesture, self.current_confidence = \
+                        self._smooth_prediction(raw_g, raw_c)
+
+                    if self.current_gesture not in ("No hand", "Detecting...", "Uncertain"):
+                        if self.current_gesture != self.prev_gesture:
+                            if self.tts_enabled:
+                                speak(self.current_gesture)
+                            self._add_to_history(self.current_gesture)
+                            self._add_to_sentence(self.current_gesture)
+                            self.total_detections += 1
+                            self.gesture_counts[self.current_gesture] = \
+                                self.gesture_counts.get(self.current_gesture, 0) + 1
+                            self.stat_det.setText(str(self.total_detections))
+                            self.prev_gesture = self.current_gesture
+                else:
+                    self.landmarks_buffer.clear()
+                    self.current_gesture    = "Detecting..."
+                    self.current_confidence = 0.0
+
             else:
-                self.landmarks_buffer.clear()
-                self.current_gesture    = "Detecting..."
-                self.current_confidence = 0.0
+                # ── وضع الأحرف — Hold to Confirm ──
+                feats  = extract_single_hand_features(results)
+                letter, confidence = predict_letter(
+                    feats, self.letters_model, self.letters_classes
+                )
+                self.current_gesture    = letter
+                self.current_confidence = confidence
+
+                now = time.time()
+
+                if letter not in ("Detecting...", "Uncertain"):
+                    if letter != self._current_letter:
+                        # حرف جديد — أعد العداد
+                        self._current_letter    = letter
+                        self._letter_hold_start = now
+                        self._letter_confirmed  = False
+                    else:
+                        # نفس الحرف — شيك إذا اكتمل الـ Hold
+                        hold_elapsed = now - self._letter_hold_start
+
+                        if (not self._letter_confirmed and
+                            hold_elapsed >= LETTER_HOLD_TIME and
+                            now - self._last_added_time >= LETTER_COOLDOWN):
+
+                            # ✓ أضف الحرف للكلمة الحالية
+                            self._letter_confirmed = True
+                            self._last_added_time  = now
+                            self._letter_word     += letter
+
+                            # أضف للجملة مباشرة كحرف مستقل بالجملة
+                            self._add_to_sentence(letter)
+                            self._add_to_history(letter)
+                            if self.tts_enabled:
+                                speak(letter)
+                            self.total_detections += 1
+                            self.stat_det.setText(str(self.total_detections))
+
+                    # عرض progress bar للـ hold
+                    hold_elapsed  = now - self._letter_hold_start
+                    hold_progress = min(hold_elapsed / LETTER_HOLD_TIME, 1.0)
+                    confirmed_tag = " ✓" if self._letter_confirmed else f" ({hold_progress:.0%})"
+                    self.letter_preview.setText(f"✏️  {letter}{confirmed_tag}")
+                else:
+                    self._current_letter   = None
+                    self._letter_confirmed = False
+                    self.letter_preview.setText("")
+
         else:
             self.landmarks_buffer.clear()
             self.prediction_history.clear()
@@ -785,7 +1288,6 @@ class ASLMainWindow(QMainWindow):
         self._update_ui()
         self._update_fps_counter()
 
-        # Display video
         h, w, ch = frame.shape
         img = QImage(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).data, w, h,
                      ch * w, QImage.Format.Format_RGB888)
@@ -797,11 +1299,15 @@ class ASLMainWindow(QMainWindow):
         self.video_label.setPixmap(pix)
 
     def _update_ui(self):
-        g = self.current_gesture
-        c = self.current_confidence
+        g     = self.current_gesture
+        c     = self.current_confidence
 
-        emoji = GESTURE_EMOJI.get(g.lower(), "🤚")
-        color = GESTURE_COLOR.get(g.lower(), "#555555")
+        if self.current_mode == 'letters':
+            emoji = "🔤"
+            color = ACCENT3
+        else:
+            emoji = GESTURE_EMOJI.get(g.lower(), "🤚")
+            color = GESTURE_COLOR.get(g.lower(), "#555555")
 
         if g == "No hand":
             self.gesture_display.setGesture("No hand", "🤚", "#555555")
@@ -811,8 +1317,7 @@ class ASLMainWindow(QMainWindow):
         elif g == "Detecting...":
             self.gesture_display.setGesture("Detecting", "🔍", ACCENT2)
             self.conf_ring.setValue(
-                len(self.landmarks_buffer) / SEQUENCE_LENGTH,
-                ACCENT2, "...", "buffering"
+                len(self.landmarks_buffer) / SEQUENCE_LENGTH, ACCENT2, "...", "buffering"
             )
             self.status_lbl.setText("🔵  Collecting frames...")
             self.status_lbl.setStyleSheet(f"color: {ACCENT2}; font: 400 11px 'Segoe UI';")
@@ -824,12 +1329,16 @@ class ASLMainWindow(QMainWindow):
         else:
             self.gesture_display.setGesture(g, emoji, color)
             self.conf_ring.setValue(c, color, f"{c:.0%}", "confidence")
-            self.status_lbl.setText(f"🟢  {emoji} {g}")
-            self.status_lbl.setStyleSheet(f"color: {ACCENT}; font: 400 11px 'Segoe UI';")
+            mode_tag = "🔤" if self.current_mode == 'letters' else emoji
+            self.status_lbl.setText(f"🟢  {mode_tag} {g}")
+            self.status_lbl.setStyleSheet(f"color: {color}; font: 400 11px 'Segoe UI';")
 
         buf = len(self.landmarks_buffer)
         self.buf_bar.setValue(buf)
-        self.buf_label.setText(f"Buffer  {buf} / {SEQUENCE_LENGTH}")
+        self.buf_label.setText(
+            f"Buffer  {buf} / {SEQUENCE_LENGTH}" if self.current_mode == 'words'
+            else "Letters Mode — Single Frame"
+        )
 
     def _update_fps_counter(self):
         self._fps_counter += 1
@@ -846,25 +1355,124 @@ class ASLMainWindow(QMainWindow):
         h, rem  = divmod(int(elapsed.total_seconds()), 3600)
         m, s    = divmod(rem, 60)
         self.stat_time.setText(f"{h:02d}:{m:02d}" if h == 0 else f"{h}h{m:02d}m")
-        if self.total_detections > 0:
+        if self.gesture_counts:
             top = max(self.gesture_counts.items(), key=lambda x: x[1])
             if top[1] > 0:
-                e = GESTURE_EMOJI.get(top[0], "")
+                e = GESTURE_EMOJI.get(top[0], "🔤")
                 self.top_gesture_lbl.setText(f"Top: {e} {top[0]}  ({top[1]}×)")
 
-    def _fatal(self, msg):
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.critical(self, "Error", msg)
-        sys.exit(1)
+
+# ══════════════════════════════════════════════════════════════
+# ── Main Window ───────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+class ASLMainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ASL Translator")
+        self.setMinimumSize(1280, 800)
+        self.resize(1440, 860)
+        self.setStyleSheet(f"QMainWindow {{ background: {BG_DEEP}; }}")
+
+        # تحميل موديل الكلمات
+        self.words_model, self.metadata = self._load_words_model()
+        if self.words_model is None:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.critical(self, "Error", "No trained model found!\n\nRun train_model.py first.")
+            sys.exit(1)
+
+        if self.metadata:
+            self.gesture_names  = self.metadata.get('gesture_names', [])
+            shape               = self.metadata.get('input_shape', [0, 378])
+            self.use_motion     = shape[1] > 126 if len(shape) > 1 else True
+            self.model_accuracy = self.metadata.get('ensemble_accuracy', 0)
+        else:
+            self.gesture_names  = [
+                'hello', 'thanks', 'yes', 'no', 'help', 'please', 'sorry',
+                'stop', 'loveyou', 'good', 'I', 'father', 'mother',
+                'want', 'what', 'cat', 'more', 'goto', 'sign', 'done'
+            ]
+            self.use_motion     = True
+            self.model_accuracy = 0.0
+
+        # تحميل موديل الأحرف
+        self.letters_model, self.letters_classes = self._load_letters_model()
+
+        self.stack = QStackedWidget()
+        self.setCentralWidget(self.stack)
+
+        self.intro_page = IntroPage(on_learn=self._go_learn, on_live=self._go_live)
+        self.learn_page = LearnPage(on_back=self._go_intro)
+        self.live_page  = None
+
+        self.stack.addWidget(self.intro_page)  # 0
+        self.stack.addWidget(self.learn_page)  # 1
+        self.stack.setCurrentIndex(0)
+
+    def _load_words_model(self):
+        from tensorflow import keras
+        for mp_, meta_ in MODEL_SEARCH_PATHS:
+            if os.path.exists(mp_):
+                try:
+                    model = keras.models.load_model(mp_)
+                    meta  = None
+                    if os.path.exists(meta_):
+                        with open(meta_, 'rb') as f:
+                            meta = pickle.load(f)
+                    print(f"✓ Words model loaded: {mp_}")
+                    return model, meta
+                except Exception as e:
+                    print(f"  Failed {mp_}: {e}")
+        return None, None
+
+    def _load_letters_model(self):
+        """تحميل موديل الأحرف لو موجود"""
+        from tensorflow import keras
+        if os.path.exists(LETTERS_MODEL_PATH) and os.path.exists(LETTERS_META_PATH):
+            try:
+                model = keras.models.load_model(LETTERS_MODEL_PATH)
+                with open(LETTERS_META_PATH, 'rb') as f:
+                    meta = pickle.load(f)
+                classes = meta.get('classes', [])
+                print(f"✓ Letters model loaded: {len(classes)} classes")
+                return model, classes
+            except Exception as e:
+                print(f"  ⚠️ Letters model failed: {e}")
+        print("  ⚠️ No letters model found — Letters Mode disabled")
+        return None, []
+
+    def _go_intro(self):
+        if self.live_page:
+            self.live_page.stop()
+        self.stack.setCurrentIndex(0)
+
+    def _go_learn(self):
+        self.stack.setCurrentIndex(1)
+
+    def _go_live(self):
+        if self.live_page is None:
+            self.live_page = LivePage(
+                words_model    = self.words_model,
+                words_metadata = self.metadata,
+                gesture_names  = self.gesture_names,
+                use_motion     = self.use_motion,
+                model_accuracy = self.model_accuracy,
+                letters_model  = self.letters_model,
+                letters_classes= self.letters_classes,
+                on_back        = self._go_intro
+            )
+            self.stack.addWidget(self.live_page)  # 2
+
+        # لو ما في موديل أحرف — نخبّي زر التبديل
+        if self.letters_model is None:
+            self.live_page.mode_btn.setEnabled(False)
+            self.live_page.mode_btn.setToolTip("Letters model not found")
+
+        self.stack.setCurrentIndex(2)
 
     def closeEvent(self, event):
         tts_queue.put(None)
-        self.timer.stop()
-        self.stats_timer.stop()
-        if hasattr(self, 'cap'):
-            self.cap.release()
-        if hasattr(self, 'hands'):
-            self.hands.close()
+        if self.live_page:
+            self.live_page.stop()
         event.accept()
 
 

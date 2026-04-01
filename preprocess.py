@@ -134,7 +134,6 @@ def extract_two_hands_features(results):
         hand_features = normalize_landmarks(extract_landmarks(hand_lm))
         zeros         = np.zeros(63)
         hand_label    = results.multi_handedness[0].classification[0].label
-
         # اليد اليسار بتجي أول، اليمين بتجي تانية
         if hand_label == "Left":
             return np.concatenate([hand_features, zeros])
