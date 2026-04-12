@@ -39,8 +39,8 @@ LETTERS_MODEL_PATH   = 'trained_models_letters/letters_model.keras'
 LETTERS_META_PATH    = 'trained_models_letters/letters_metadata.pkl'
 LETTER_CONFIDENCE    = 0.70   # threshold للأحرف
 LETTER_HOLD_TIME     = 1.5   # ثواني للتأكيد على الحرف
-LETTER_COOLDOWN      = 5.0   # ثواني بين حرف والحرف اللي بعده
-LETTER_WORD_GAP      = 7.0   # ثواني صمت = ابدأ كلمة جديدة
+LETTER_COOLDOWN      = 3.0   # ثواني بين حرف والحرف اللي بعده
+LETTER_WORD_GAP      = 5.0   # ثواني صمت = ابدأ كلمة جديدة
 
 MODEL_SEARCH_PATHS = [
     ('trained_models_ensemble/model_gru/model.keras',      'trained_models_ensemble/ensemble_metadata.pkl'),
@@ -175,10 +175,11 @@ def extract_single_hand_features(results):
     return landmarks.flatten()
 
 def compute_motion_features(buf):
-    arr = np.array(list(buf))
-    vel = np.zeros_like(arr); acc = np.zeros_like(arr)
-    for i in range(1, len(arr)): vel[i] = arr[i] - arr[i-1]
-    for i in range(1, len(vel)): acc[i] = vel[i] - vel[i-1]
+    arr      = np.array(list(buf))
+    vel      = np.zeros_like(arr)
+    acc      = np.zeros_like(arr)
+    vel[1:]  = arr[1:] - arr[:-1]
+    acc[1:]  = vel[1:] - vel[:-1]
     return np.concatenate([arr, vel, acc], axis=1)
 
 def predict_gesture(buf, model, gesture_names, use_motion=True):
@@ -411,11 +412,18 @@ class LearnPage(QWidget):
         self.gif_frames      = []
         self.current_frame   = 0
         self.sidebar_btns    = {}
+        self.current_tab     = 'words'   # 'words' or 'letters'
+
+        # Letters & Numbers list من asl_dataset
+        self.letters_list    = []
+        self.letter_btns     = {}
+        self.current_letter  = None
 
         self.gif_timer = QTimer()
         self.gif_timer.timeout.connect(self._next_gif_frame)
 
         self._load_gesture_list()
+        self._load_letters_list()
         self._build()
 
         if self.gesture_list:
@@ -427,11 +435,66 @@ class LearnPage(QWidget):
         else:
             self.gesture_list = []
 
+    def _load_letters_list(self):
+        """تحميل قائمة الأحرف والأرقام من asl_dataset"""
+        dataset_dir = 'asl_dataset'
+        if os.path.exists(dataset_dir):
+            # الأرقام أولاً ثم الأحرف
+            all_items = sorted(os.listdir(dataset_dir))
+            self.letters_list = [
+                item for item in all_items
+                if os.path.isdir(os.path.join(dataset_dir, item))
+            ]
+        else:
+            self.letters_list = []
+
+    def _get_first_image(self, letter):
+        """بيرجع أول صورة من مجلد الحرف"""
+        folder = os.path.join('asl_dataset', letter)
+        if not os.path.exists(folder):
+            return None
+        images = sorted([
+            f for f in os.listdir(folder)
+            if f.lower().endswith(('.jpg', '.jpeg', '.png'))
+        ])
+        if not images:
+            return None
+        img_path = os.path.join(folder, images[0])
+        img = cv2.imread(img_path)
+        if img is None:
+            return None
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        img_resized = cv2.resize(img_rgb, (400, 400))
+        h, w, ch = img_resized.shape
+        qimg = QImage(img_resized.data, w, h, ch * w, QImage.Format.Format_RGB888)
+        return QPixmap.fromImage(qimg)
+
+    def _tab_btn_style(self, active):
+        if active:
+            return f"""
+                QPushButton {{
+                    background: {BG_CARD}; color: {ACCENT};
+                    border: none; border-bottom: 2px solid {ACCENT};
+                    border-radius: 0px; font: 700 13px 'Segoe UI';
+                    padding: 0 20px;
+                }}
+            """
+        return f"""
+            QPushButton {{
+                background: transparent; color: {TEXT_SEC};
+                border: none; border-bottom: 2px solid transparent;
+                border-radius: 0px; font: 500 13px 'Segoe UI';
+                padding: 0 20px;
+            }}
+            QPushButton:hover {{ color: {TEXT_PRI}; }}
+        """
+
     def _build(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # Header
         header = QWidget()
         header.setFixedHeight(60)
         header.setStyleSheet(f"background: {BG_PANEL}; border-bottom: 1px solid {BORDER};")
@@ -453,19 +516,45 @@ class LearnPage(QWidget):
         title = QLabel("📚  Sign Language Library")
         title.setStyleSheet(f"color: {TEXT_PRI}; font: 700 18px 'Segoe UI'; border: none;")
 
-        count_lbl = QLabel(f"{len(self.gesture_list)} gestures available")
-        count_lbl.setStyleSheet(f"color: {TEXT_DIM}; font: 400 12px 'Segoe UI'; border: none;")
-
         hl.addWidget(back_btn)
         hl.addSpacing(20)
         hl.addWidget(title)
         hl.addStretch()
-        hl.addWidget(count_lbl)
         root.addWidget(header)
 
-        body_layout = QHBoxLayout()
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(0)
+        # Tabs Row
+        tabs_widget = QWidget()
+        tabs_widget.setFixedHeight(44)
+        tabs_widget.setStyleSheet(f"background: {BG_PANEL}; border-bottom: 1px solid {BORDER};")
+        tabs_layout = QHBoxLayout(tabs_widget)
+        tabs_layout.setContentsMargins(20, 0, 20, 0)
+        tabs_layout.setSpacing(0)
+
+        self.tab_words_btn = QPushButton("📚  Words & Gestures")
+        self.tab_words_btn.setFixedHeight(44)
+        self.tab_words_btn.setStyleSheet(self._tab_btn_style(True))
+        self.tab_words_btn.clicked.connect(lambda: self._switch_tab('words'))
+
+        self.tab_letters_btn = QPushButton("🔤  Letters & Numbers")
+        self.tab_letters_btn.setFixedHeight(44)
+        self.tab_letters_btn.setStyleSheet(self._tab_btn_style(False))
+        self.tab_letters_btn.clicked.connect(lambda: self._switch_tab('letters'))
+
+        tabs_layout.addWidget(self.tab_words_btn)
+        tabs_layout.addWidget(self.tab_letters_btn)
+        tabs_layout.addStretch()
+        root.addWidget(tabs_widget)
+
+        # Body — QStackedWidget للتبويبين
+        self.body_stack = QStackedWidget()
+        self.body_stack.setStyleSheet(f"background: {BG_DEEP};")
+        root.addWidget(self.body_stack, stretch=1)
+
+        # ── Tab 1: Words ──
+        words_widget = QWidget()
+        words_layout = QHBoxLayout(words_widget)
+        words_layout.setContentsMargins(0, 0, 0, 0)
+        words_layout.setSpacing(0)
 
         sidebar = QWidget()
         sidebar.setFixedWidth(240)
@@ -516,21 +605,22 @@ class LearnPage(QWidget):
         self.sidebar_vl.addStretch()
         scroll.setWidget(self.sidebar_content)
         sidebar_vl.addWidget(scroll)
-        body_layout.addWidget(sidebar)
+        words_layout.addWidget(sidebar)
 
-        display_widget = QWidget()
-        display_widget.setStyleSheet(f"background: {BG_DEEP};")
-        display_vl = QVBoxLayout(display_widget)
-        display_vl.setContentsMargins(40, 40, 40, 40)
-        display_vl.setSpacing(24)
-        display_vl.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Words display area
+        words_display = QWidget()
+        words_display.setStyleSheet(f"background: {BG_DEEP};")
+        words_display_vl = QVBoxLayout(words_display)
+        words_display_vl.setContentsMargins(40, 40, 40, 40)
+        words_display_vl.setSpacing(24)
+        words_display_vl.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.gesture_title = QLabel("Select a gesture")
         self.gesture_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.gesture_title.setStyleSheet(
             f"color: {TEXT_PRI}; font: 800 36px 'Segoe UI'; border: none;"
         )
-        display_vl.addWidget(self.gesture_title)
+        words_display_vl.addWidget(self.gesture_title)
 
         gif_frame = QFrame()
         gif_frame.setStyleSheet(f"""
@@ -546,13 +636,183 @@ class LearnPage(QWidget):
             f"color: {TEXT_DIM}; font: 400 16px 'Segoe UI'; border: none;"
         )
         gif_inner.addWidget(self.gif_label, alignment=Qt.AlignmentFlag.AlignCenter)
-        display_vl.addWidget(gif_frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        words_display_vl.addWidget(gif_frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        words_layout.addWidget(words_display, stretch=1)
 
-        body_layout.addWidget(display_widget, stretch=1)
+        self.body_stack.addWidget(words_widget)  # index 0
 
-        body_widget = QWidget()
-        body_widget.setLayout(body_layout)
-        root.addWidget(body_widget, stretch=1)
+        # ── Tab 2: Letters & Numbers ──
+        letters_widget = QWidget()
+        letters_layout = QHBoxLayout(letters_widget)
+        letters_layout.setContentsMargins(0, 0, 0, 0)
+        letters_layout.setSpacing(0)
+
+        # Letters sidebar
+        letters_sidebar = QWidget()
+        letters_sidebar.setFixedWidth(240)
+        letters_sidebar.setStyleSheet(f"background: {BG_PANEL}; border-right: 1px solid {BORDER};")
+        letters_sidebar_vl = QVBoxLayout(letters_sidebar)
+        letters_sidebar_vl.setContentsMargins(0, 12, 0, 12)
+        letters_sidebar_vl.setSpacing(4)
+
+        self.letters_search_box = QLineEdit()
+        self.letters_search_box.setPlaceholderText("🔍  Search...")
+        self.letters_search_box.setFixedHeight(36)
+        self.letters_search_box.setStyleSheet(f"""
+            QLineEdit {{
+                background: {BG_CARD}; color: {TEXT_PRI};
+                border: 1px solid {BORDER}; border-radius: 8px;
+                font: 400 13px 'Segoe UI'; padding: 0 12px;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+        """)
+        self.letters_search_box.textChanged.connect(self._filter_letters)
+
+        letters_search_wrap = QHBoxLayout()
+        letters_search_wrap.setContentsMargins(12, 0, 12, 8)
+        letters_search_wrap.addWidget(self.letters_search_box)
+        letters_sidebar_vl.addLayout(letters_search_wrap)
+
+        letters_scroll = QScrollArea()
+        letters_scroll.setWidgetResizable(True)
+        letters_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        letters_scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{ background: {BG_PANEL}; width: 4px; border-radius: 2px; }}
+            QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 2px; }}
+        """)
+
+        self.letters_sidebar_content = QWidget()
+        self.letters_sidebar_content.setStyleSheet("background: transparent;")
+        self.letters_sidebar_vl = QVBoxLayout(self.letters_sidebar_content)
+        self.letters_sidebar_vl.setContentsMargins(0, 0, 0, 0)
+        self.letters_sidebar_vl.setSpacing(2)
+
+        for item in self.letters_list:
+            is_digit = item.isdigit()
+            emoji    = "🔢" if is_digit else "🔤"
+            color    = ACCENT2 if is_digit else ACCENT3
+            btn      = QPushButton(f"{emoji}  {item.upper()}")
+            btn.setFixedHeight(40)
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent; color: {TEXT_SEC}; border: none;
+                    border-left: 3px solid transparent; border-radius: 0px;
+                    font: 500 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+                }}
+                QPushButton:hover {{ background: {BG_CARD}; color: {TEXT_PRI}; }}
+            """)
+            btn.clicked.connect(lambda checked, i=item: self._select_letter(i))
+            self.letter_btns[item] = btn
+            self.letters_sidebar_vl.addWidget(btn)
+
+        self.letters_sidebar_vl.addStretch()
+        letters_scroll.setWidget(self.letters_sidebar_content)
+        letters_sidebar_vl.addWidget(letters_scroll)
+        letters_layout.addWidget(letters_sidebar)
+
+        # Letters display area
+        letters_display = QWidget()
+        letters_display.setStyleSheet(f"background: {BG_DEEP};")
+        letters_display_vl = QVBoxLayout(letters_display)
+        letters_display_vl.setContentsMargins(40, 40, 40, 40)
+        letters_display_vl.setSpacing(24)
+        letters_display_vl.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.letter_title = QLabel("Select a letter or number")
+        self.letter_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.letter_title.setStyleSheet(
+            f"color: {TEXT_PRI}; font: 800 36px 'Segoe UI'; border: none;"
+        )
+        letters_display_vl.addWidget(self.letter_title)
+
+        letter_img_frame = QFrame()
+        letter_img_frame.setStyleSheet(f"""
+            QFrame {{ background: {BG_CARD}; border: 1px solid {BORDER}; border-radius: 20px; }}
+        """)
+        letter_img_inner = QVBoxLayout(letter_img_frame)
+        letter_img_inner.setContentsMargins(20, 20, 20, 20)
+
+        self.letter_img_label = QLabel("← Select from the list")
+        self.letter_img_label.setFixedSize(400, 400)
+        self.letter_img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.letter_img_label.setStyleSheet(
+            f"color: {TEXT_DIM}; font: 400 16px 'Segoe UI'; border: none;"
+        )
+        letter_img_inner.addWidget(self.letter_img_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        letters_display_vl.addWidget(letter_img_frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        letters_layout.addWidget(letters_display, stretch=1)
+
+        self.body_stack.addWidget(letters_widget)  # index 1
+
+    def _switch_tab(self, tab):
+        self.current_tab = tab
+        if tab == 'words':
+            self.body_stack.setCurrentIndex(0)
+            self.tab_words_btn.setStyleSheet(self._tab_btn_style(True))
+            self.tab_letters_btn.setStyleSheet(self._tab_btn_style(False))
+        else:
+            self.body_stack.setCurrentIndex(1)
+            self.tab_words_btn.setStyleSheet(self._tab_btn_style(False))
+            self.tab_letters_btn.setStyleSheet(self._tab_btn_style(True))
+            # اختار أول حرف لو ما في شي محدد
+            if not self.current_letter and self.letters_list:
+                self._select_letter(self.letters_list[0])
+
+    def _select_letter(self, item):
+        # إلغاء تحديد القديم
+        if self.current_letter and self.current_letter in self.letter_btns:
+            old_is_digit = self.current_letter.isdigit()
+            old_color    = ACCENT2 if old_is_digit else ACCENT3
+            self.letter_btns[self.current_letter].setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent; color: {TEXT_SEC}; border: none;
+                    border-left: 3px solid transparent; border-radius: 0px;
+                    font: 500 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+                }}
+                QPushButton:hover {{ background: {BG_CARD}; color: {TEXT_PRI}; }}
+            """)
+
+        self.current_letter = item
+        is_digit = item.isdigit()
+        color    = ACCENT2 if is_digit else ACCENT3
+        emoji    = "🔢" if is_digit else "🔤"
+
+        # تحديد الزر الجديد
+        self.letter_btns[item].setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(206,147,216,0.1); color: {color}; border: none;
+                border-left: 3px solid {color}; border-radius: 0px;
+                font: 600 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+            }}
+        """ if not is_digit else f"""
+            QPushButton {{
+                background: rgba(79,195,247,0.1); color: {color}; border: none;
+                border-left: 3px solid {color}; border-radius: 0px;
+                font: 600 13px 'Segoe UI'; text-align: left; padding: 0 16px;
+            }}
+        """)
+
+        self.letter_title.setText(f"{emoji}  {item.upper()}")
+        self.letter_title.setStyleSheet(
+            f"color: {color}; font: 800 36px 'Segoe UI'; border: none;"
+        )
+
+        # تحميل الصورة
+        pixmap = self._get_first_image(item)
+        if pixmap:
+            self.letter_img_label.setPixmap(pixmap)
+            self.letter_img_label.setStyleSheet("border: none;")
+        else:
+            self.letter_img_label.setText("No image available")
+            self.letter_img_label.setStyleSheet(
+                f"color: {TEXT_DIM}; font: 400 16px 'Segoe UI'; border: none;"
+            )
+
+    def _filter_letters(self, text):
+        text = text.lower().strip()
+        for item, btn in self.letter_btns.items():
+            btn.setVisible(text == '' or text in item.lower())
 
     def _select_gesture(self, gesture):
         if self.current_gesture and self.current_gesture in self.sidebar_btns:
@@ -1159,8 +1419,8 @@ class LivePage(QWidget):
         if self.current_mode == 'letters':
             # الأحرف تنضاف بدون مسافة — تتجمع كـ HELLO
             if (self.sentence_words and
-                    self.sentence_words[-1].isalpha() and
-                    now - self.last_word_time < LETTER_WORD_GAP):
+                len(self.sentence_words[-1]) == 1 and
+                self.sentence_words[-1].isalpha()):
                 # الكلمة الأخيرة حرف — ضيف الحرف الجديد عليها
                 self.sentence_words[-1] += word
             else:

@@ -1,6 +1,6 @@
 # ══════════════════════════════════════════════
 #   ASL Real-time Translator — Requirements
-#   Python 3.11 required (3.13 not supported by TensorFlow)
+#   Python 3.11 required
 # ══════════════════════════════════════════════
 
 # Core ML

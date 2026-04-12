@@ -146,32 +146,14 @@ def extract_two_hands_features(results):
 # ─────────────────────────────────────────────
 
 def compute_velocity(landmarks_sequence):
-    """
-    حساب السرعة — الفرق بين كل فريم والفريم اللي قبله
-    Input:  (30, 126)
-    Output: (30, 126)
-    """
-    velocity    = np.zeros_like(landmarks_sequence)
-    velocity[0] = np.zeros(landmarks_sequence.shape[1])  # الفريم الأول = 0
-
-    for i in range(1, len(landmarks_sequence)):
-        velocity[i] = landmarks_sequence[i] - landmarks_sequence[i - 1]
-
+    velocity     = np.zeros_like(landmarks_sequence)
+    velocity[1:] = landmarks_sequence[1:] - landmarks_sequence[:-1]
     return velocity
 
 
 def compute_acceleration(velocity_sequence):
-    """
-    حساب التسارع — الفرق في السرعة بين الفريمات
-    Input:  (30, 126)  ← velocity
-    Output: (30, 126)
-    """
-    acceleration    = np.zeros_like(velocity_sequence)
-    acceleration[0] = np.zeros(velocity_sequence.shape[1])  # الفريم الأول = 0
-
-    for i in range(1, len(velocity_sequence)):
-        acceleration[i] = velocity_sequence[i] - velocity_sequence[i - 1]
-
+    acceleration     = np.zeros_like(velocity_sequence)
+    acceleration[1:] = velocity_sequence[1:] - velocity_sequence[:-1]
     return acceleration
 
 
@@ -217,7 +199,7 @@ def process_video(video_path, include_motion=True):
     # Resampling لـ 30 فريم بالضبط لو عندنا أكثر
     if len(all_landmarks) > SEQUENCE_LENGTH:
         indices       = np.linspace(0, len(all_landmarks) - 1, SEQUENCE_LENGTH)
-        indices       = np.floor(indices).astype(int)
+        indices       = np.round(indices).astype(int)
         all_landmarks = [all_landmarks[i] for i in indices]
 
     landmarks_sequence = np.array(all_landmarks)  # (30, 126)

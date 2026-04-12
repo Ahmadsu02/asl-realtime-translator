@@ -2,36 +2,38 @@
 ERROR ANALYSIS REPORT
 ======================================================================
 
-Overall Accuracy: 94.4%
+Overall Accuracy: 97.1%
 
 CONFUSION PAIRS:
-  mother → please: 50.0%
-  want → what: 25.0%
-  want → done: 25.0%
-  help → thanks: 14.3%
-  yes → sign: 7.7%
-  thanks → help: 7.1%
-  thanks → please: 7.1%
-  stop → please: 6.7%
-  stop → good: 6.7%
-  good → stop: 6.2%
+  please → mother: 35.7%
+  good → stop: 18.8%
+  stop → good: 13.3%
+  stop → mother: 13.3%
+  please → hello: 7.1%
+  thanks → please: 6.2%
+  good → thanks: 6.2%
+  help → thanks: 5.9%
+  help → stop: 5.9%
+  help → what: 5.9%
 
 
 WEAK GESTURES:
-  mother: F1=0.667
-  want: F1=0.667
-  please: F1=0.833
+  please: F1=0.696
+  stop: F1=0.733
+  good: F1=0.800
+  mother: F1=0.811
 
 
 RECOMMENDATIONS:
-   • mother ↔ please: Collect more diverse data
-   • want ↔ what: Collect more diverse data
-   • want ↔ done: Collect more diverse data
-   • help ↔ thanks: Collect more diverse data
-   • yes ↔ sign: Collect more diverse data
-   • mother: Record 16+ more samples
-   • want: Record 16+ more samples
-   • please: Record 10+ more samples
+   • please ↔ mother: Collect more diverse data
+   • good ↔ stop: Collect more diverse data
+   • stop ↔ good: Collect more diverse data
+   • stop ↔ mother: Collect more diverse data
+   • please ↔ hello: Collect more diverse data
+   • please: Record 6+ more samples
+   • stop: Record 5+ more samples
+   • good: Record 4+ more samples
+   • mother: Record 5+ more samples
    • Increase training data to 30+ samples per gesture
    • Add more lighting conditions (bright, dim, backlit)
    • Vary background complexity

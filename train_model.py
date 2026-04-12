@@ -34,16 +34,29 @@ def time_warp(sequence, speed_range=(0.8, 1.2)):
         new_length = 10
 
     indices = np.linspace(0, old_length - 1, new_length).astype(int)
-    indices = np.clip(indices, 0, old_length - 1).astype(int)
+    indices = np.clip(indices, 0, old_length - 1)
     warped = sequence[indices]
 
     if len(warped) != old_length:
         final_indices = np.linspace(0, len(warped) - 1, old_length).astype(int)
-        final_indices = np.clip(final_indices, 0, len(warped) - 1).astype(int)
+        final_indices = np.clip(final_indices, 0, len(warped) - 1)
         warped = warped[final_indices]
 
-    return warped
+    #  إعادة حساب velocity وacceleration بعد الـ warp
+    if warped.shape[1] == 378:
+        landmarks = warped[:, :126]
 
+        # إعادة حساب velocity
+        velocity = np.zeros_like(landmarks)
+        velocity[1:] = landmarks[1:] - landmarks[:-1]
+
+        # إعادة حساب acceleration
+        acceleration = np.zeros_like(velocity)
+        acceleration[1:] = velocity[1:] - velocity[:-1]
+
+        warped = np.concatenate([landmarks, velocity, acceleration], axis=1)
+
+    return warped
 
 def add_noise(sequence, noise_level=0.01):
     noise = np.random.normal(0, noise_level, sequence.shape)
@@ -59,14 +72,22 @@ def rotation_augment(sequence, max_angle=15):
     angle = np.random.uniform(-max_angle, max_angle) * np.pi / 180
 
     if sequence.shape[1] == 378:
-        landmarks = sequence[:, :126]
-        velocity = sequence[:, 126:252]
+        landmarks    = sequence[:, :126]
+        velocity     = sequence[:, 126:252]
         acceleration = sequence[:, 252:]
-        rotated_landmarks = rotate_landmarks(landmarks, angle)
-        return np.concatenate([rotated_landmarks, velocity, acceleration], axis=1)
+
+        # تدوير الثلاثة بنفس الزاوية
+        rotated_landmarks    = rotate_landmarks(landmarks, angle)
+        rotated_velocity     = rotate_landmarks(velocity, angle)
+        rotated_acceleration = rotate_landmarks(acceleration, angle)
+
+        return np.concatenate([
+            rotated_landmarks,
+            rotated_velocity,
+            rotated_acceleration
+        ], axis=1)
     else:
         return rotate_landmarks(sequence, angle)
-
 
 def rotate_landmarks(landmarks, angle):
     cos_a = np.cos(angle)
@@ -213,22 +234,25 @@ def create_cnn_lstm_model(input_shape, num_classes):
     Model 3: CNN-LSTM Hybrid
     CNN يستخرج spatial features
     LSTM يستخرج temporal features
+
+    الإصلاح: حذف MaxPooling الأول للحفاظ على temporal info
+    30 frames → Conv → 30 → MaxPooling → 15 → LSTM
     """
     model = keras.Sequential([
         layers.Input(shape=input_shape),
 
-        # CNN layers للـ feature extraction
+        # CNN Layer 1 — بدون MaxPooling عشان نحافظ على الـ frames
         layers.Conv1D(64, kernel_size=3, activation='relu', padding='same'),
         layers.BatchNormalization(),
-        layers.MaxPooling1D(pool_size=2),
         layers.Dropout(0.2),
 
+        # CNN Layer 2 — MaxPooling مرة وحدة بس: 30 → 15
         layers.Conv1D(128, kernel_size=3, activation='relu', padding='same'),
         layers.BatchNormalization(),
         layers.MaxPooling1D(pool_size=2),
         layers.Dropout(0.2),
 
-        # LSTM layers
+        # LSTM يشتغل على 15 frame — كافي للـ temporal context
         layers.Bidirectional(
             layers.LSTM(64, return_sequences=True, dropout=0.2)
         ),
@@ -248,7 +272,6 @@ def create_cnn_lstm_model(input_shape, num_classes):
     ], name='CNN_LSTM')
 
     return model
-
 
 # ============================================
 # TRAINING FUNCTIONS
