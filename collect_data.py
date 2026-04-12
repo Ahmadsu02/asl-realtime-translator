@@ -3,7 +3,9 @@ import os
 import time
 from datetime import datetime
 
-GESTURES = ['hello', 'thanks', 'yes', 'no', 'help', 'please', 'sorry', 'stop', 'iloveyou', 'good']
+GESTURES = ['hello', 'thanks', 'yes', 'no', 'help', 'please', 'sorry',
+            'stop', 'loveyou', 'good', 'I', 'father', 'mother',
+            'want', 'what', 'cat','more', 'goto','sign','done']
 OUTPUT_DIR = 'raw_videos'
 COUNTDOWN = 3
 RECORDING_DURATION = 3

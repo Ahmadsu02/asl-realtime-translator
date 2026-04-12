@@ -1,0 +1,27 @@
+# ══════════════════════════════════════════════
+#   ASL Real-time Translator — Requirements
+#   Python 3.11 required
+# ══════════════════════════════════════════════
+
+# Core ML
+tensorflow==2.13.0
+numpy<2                  # numpy 2.x breaks TensorFlow
+scikit-learn>=1.3.0
+
+# Computer Vision
+opencv-python>=4.8.0
+mediapipe==0.10.9        # stable version, works on Python 3.11
+
+# GUI
+PyQt6>=6.4.0
+
+# Text-to-Speech
+pyttsx3>=2.90
+
+# Plotting & Analysis
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# Utilities
+tqdm>=4.65.0
+Pillow>=10.0.0
