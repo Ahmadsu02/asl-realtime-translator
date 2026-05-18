@@ -240,7 +240,6 @@ def process_all_videos(include_motion=True):
     print('=' * 60 + '\n')
 
     # ── تحميل الـ Cache ──
-    print('📦 تحميل الـ Cache...')
     cache = load_cache()
     print()
 
