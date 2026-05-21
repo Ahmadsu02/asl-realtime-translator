@@ -4,13 +4,13 @@
 # ══════════════════════════════════════════════
 
 # Core ML
-tensorflow==2.13.0
-numpy<2                  # numpy 2.x breaks TensorFlow
+tensorflow>=2.18.0          # دعم Python 3.11 + numpy 2.x
+numpy>=1.26.0,<2.0          # آمن مع TF و mediapipe
 scikit-learn>=1.3.0
 
 # Computer Vision
 opencv-python>=4.8.0
-mediapipe==0.10.9        # stable version, works on Python 3.11
+mediapipe>=0.10.21          # يدعم Python 3.11 بشكل مستقر
 
 # GUI
 PyQt6>=6.4.0
