@@ -4,10 +4,6 @@ A real-time American Sign Language (ASL) translator that runs fully offline — 
 
 ---
 
-# Names
-### Ahmad Sublaban & Leen Alwawi
-
----
 ## 📋 Table of Contents
 
 - [Overview](#overview)
@@ -70,20 +66,20 @@ ASL-Translator/
 
 ## Requirements
 
-- **Python 3.11** (required — TensorFlow 2.13 is not compatible with Python 3.13+)
+- **Python 3.11** (required — TensorFlow is not compatible with Python 3.13+)
 - Webcam (built-in or external)
 
 ### Main Libraries
 
 | Library | Version | Purpose |
 |---|---|---|
-| TensorFlow | 2.13.0 | Model training & inference |
-| MediaPipe | 0.10.9 | Hand landmark detection |
+| TensorFlow | ≥2.18.0 | Model training & inference |
+| MediaPipe | ≥0.10.21 | Hand landmark detection |
 | OpenCV | ≥4.8.0 | Video processing |
 | PyQt6 | ≥6.4.0 | GUI |
 | pyttsx3 | ≥2.90 | Text-to-Speech (offline) |
 | scikit-learn | ≥1.3.0 | Data splitting & preprocessing |
-| numpy | <2 | Numerical operations |
+| numpy | ≥1.26.0, <2.0 | Numerical operations |
 
 ---
 
@@ -91,8 +87,8 @@ ASL-Translator/
 
 **1. Clone the repository**
 ```bash
-git clone https://github.com/your-username/asl-translator.git
-cd asl-translator
+git clone https://github.com/Ahmadsu02/Final-Project.git
+cd Final-Project
 ```
 
 **2. Install dependencies**
